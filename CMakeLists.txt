@@ -10,14 +10,6 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     add_link_options(-fuse-ld=lld)
     set(USE_LIBCXX OFF)
-    # set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} --gcc-toolchain=/usr/lib/gcc/x86_64-linux-gnu/12")
-    # set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -I/usr/include/c++/12")
-    # set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -I/usr/include/x86_64-linux-gnu/c++/12")
-    # set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -B/usr/lib/gcc/x86_64-linux-gnu/12")
-    # set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -L/usr/lib/gcc/x86_64-linux-gnu/12")
-    
-    # set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} --gcc-toolchain=/usr/lib/gcc/x86_64-linux-gnu/12")
-    # set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -B/usr/lib/gcc/x86_64-linux-gnu/12")
     message(STATUS "link to atomic and disable libcxx")
     set(CMAKE_CXX_LINK_FLAGS "${CMAKE_CXX_LINK_FLAGS} -latomic")
 endif()
@@ -29,7 +21,7 @@ endif()
 
 
 add_subdirectory("third_party/fmt" EXCLUDE_FROM_ALL)
-# add_subdirectory("third_party/googletest" EXCLUDE_FROM_ALL)
+add_subdirectory("third_party/googletest" EXCLUDE_FROM_ALL)
 
 set(FOLLY_NO_EXCEPTION_TRACER ON)
 add_subdirectory("third_party/folly" EXCLUDE_FROM_ALL)
@@ -61,5 +53,8 @@ set (CMAKE_ASM_FLAGS                     "${CMAKE_ASM_FLAGS} ${COMPILER_FLAGS} $
 set (CMAKE_ASM_FLAGS_RELWITHDEBINFO      "${CMAKE_ASM_FLAGS_RELWITHDEBINFO} -O3 ${DEBUG_INFO_FLAGS} ${CMAKE_ASM_FLAGS_ADD}")
 set (CMAKE_ASM_FLAGS_DEBUG               "${CMAKE_ASM_FLAGS_DEBUG} -O0 ${DEBUG_INFO_FLAGS} -fno-inline ${CMAKE_ASM_FLAGS_ADD}")
 
+enable_testing()
+
 include(cmake/Target.cmake)
 add_subdirectory("src")
+add_subdirectory("tests")
