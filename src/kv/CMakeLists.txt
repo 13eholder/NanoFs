@@ -1,0 +1,1 @@
+target_add_lib(kv common leveldb)
