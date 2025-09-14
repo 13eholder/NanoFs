@@ -1,17 +1,11 @@
 #include "kv/LevelDBStore.h"
 
-#include <filesystem>
-#include <folly/Likely.h>
 #include <folly/logging/xlog.h>
 #include <memory>
 #include <string_view>
 #include <utility>
 
 #include "common/utils/Path.h"
-#include "common/utils/Result.h"
-#include "common/utils/StatusCode.h"
-#include "fmt/core.h"
-#include "kv/KVStore.h"
 #include "leveldb/options.h"
 #include "leveldb/slice.h"
 #include "leveldb/status.h"
@@ -120,7 +114,7 @@ std::unique_ptr<LevelDBStore> LevelDBStore::create() {
   auto store = std::make_unique<LevelDBStore>();
   auto result = store->init();
   if (UNLIKELY(!result)) {
-    XLOG(ERR, "LevelDB create error: {}", result.error().describe());
+    XLOGF(ERR, "LevelDB create error: {}", result.error());
     return nullptr;
   }
   return store;

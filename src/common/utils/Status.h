@@ -1,17 +1,12 @@
 #pragma once
 
 #include <any>
-#include <bit>
-#include <cstddef>
 #include <cstdint>
-#include <memory>
-#include <string>
-#include <string_view>
+#include <fmt/format.h>
 #include <utility>
 
 #include "common/utils/Define.h"
 #include "common/utils/StatusCode.h"
-#include "fmt/core.h"
 #include "folly/Portability.h"
 
 #if !FOLLY_X64 && !FOLLY_AARCH64
@@ -100,9 +95,9 @@ struct formatter<nanofs::Status> : formatter<nanofs::status_code_t> {
   auto format(const nanofs::Status &s, FormatContext &ctx) const {
     auto msg = s.message();
     if (msg.empty()) {
-      return format_to(ctx.out(), "{}({})", nanofs::StatusCode::toString(s.code()), s.code());
+      return fmt::format_to(ctx.out(), "{}({})", nanofs::StatusCode::toString(s.code()), s.code());
     }
-    return format_to(ctx.out(), "{}({}): {}", nanofs::StatusCode::toString(s.code()), s.code(), msg);
+    return fmt::format_to(ctx.out(), "{}({}): {}", nanofs::StatusCode::toString(s.code()), s.code(), msg);
   }
 };
 

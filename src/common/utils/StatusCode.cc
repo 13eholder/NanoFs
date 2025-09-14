@@ -1,7 +1,5 @@
 #include "common/utils/StatusCode.h"
 
-#include <string_view>
-
 namespace nanofs::StatusCode {
 std::string_view toString(status_code_t code) {
   switch (code) {

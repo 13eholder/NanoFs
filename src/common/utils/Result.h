@@ -1,9 +1,10 @@
 #pragma once
 
+#include <folly/Expected.h>
+#include <folly/logging/xlog.h>
+
 #include "common/utils/Define.h"
 #include "common/utils/Status.h"
-#include "fmt/core.h"
-#include "folly/Expected.h"
 
 namespace nanofs {
 
@@ -25,18 +26,9 @@ template <>
 struct formatter<folly::Unit> : formatter<std::string_view> {
   template <typename FormatContext>
   auto format(const folly::Unit &, FormatContext &ctx) const {
-    return format_to(ctx.out(), "Void{{}}");
+    return fmt::format_to(ctx.out(), "Void{{}}");
   }
 };
-
-// template <typename T>
-// struct formatter<nanofs::Result<T>> : formatter<T> {
-//   template <typename FormatContext>
-//   auto format(const nanofs::Result<T> &r, FormatContext &ctx) const {
-//     if (r.hasError()) return formatter<nanofs::Status>::format(r.error(), ctx);
-//     return formatter<T>::format(r.value(), ctx);
-//   }
-// };
 
 template <typename T>
 struct formatter<folly::Expected<T, nanofs::Status>> : formatter<T> {
