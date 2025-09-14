@@ -1,1 +1,1 @@
-target_add_bin(main main.cc common)
+target_add_bin(FuseFs FuseFs.cc nanofs_fuse)

@@ -1,12 +1,13 @@
 #include <filesystem>
 #include <gtest/gtest.h>
 
+#include "common/utils/Config.h"
 #include "kv/KVStore.h"
 
 class LevelDBTestFixture : public ::testing::Test {
  protected:
   void SetUp() override { kv = nanofs::kv::KVStore::create(); }
-  void TearDown() override { std::filesystem::remove_all("/home/zmy/fuse-test/store/kv"); }
+  void TearDown() override { std::filesystem::remove_all(nanofs::config::kv::kKvPath); }
   std::unique_ptr<nanofs::kv::KVStore> kv;
 };
 

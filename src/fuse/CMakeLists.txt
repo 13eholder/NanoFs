@@ -1,0 +1,1 @@
+target_add_lib(nanofs_fuse fuse3 common)

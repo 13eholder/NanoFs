@@ -5,6 +5,7 @@
 #include <string_view>
 #include <utility>
 
+#include "common/utils/Config.h"
 #include "common/utils/Path.h"
 #include "leveldb/options.h"
 #include "leveldb/slice.h"
@@ -93,7 +94,7 @@ KVStore::IteratorPtr LevelDBStore::createIterator() {
 }
 
 Result<Void> LevelDBStore::init() {
-  Path dbPath = "/home/zmy/fuse-test/store/kv";
+  Path dbPath = config::kv::kKvPath;
 
   leveldb::Options options;
   options.create_if_missing = true;
