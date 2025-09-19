@@ -4,6 +4,6 @@
 
 namespace nanofs::fuse {
 
-int FuseMainLoop(const std::string &mountPoint);
+int FuseMainLoop(int argc, char *argv[], const std::string &mountPoint);
 
 }  // namespace nanofs::fuse

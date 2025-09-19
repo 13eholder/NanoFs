@@ -6,6 +6,25 @@
 #include "common/utils/Define.h"
 #include "common/utils/Status.h"
 
+#define RETURN_ERROR(result) return nanofs::makeError(std::move(result.error()))
+
+#define RETURN_ON_ERROR(result)         \
+  do {                                  \
+    auto &&_result = (result);          \
+    if (UNLIKELY(_result.hasError())) { \
+      RETURN_ERROR(_result);            \
+    }                                   \
+  } while (0)
+
+#define RETURN_AND_LOG_ON_ERROR(result)         \
+  do {                                          \
+    auto &&_result = (result);                  \
+    if (UNLIKELY(_result.hasError())) {         \
+      XLOGF(ERR, "error: {}", _result.error()); \
+      RETURN_ERROR(_result);                    \
+    }                                           \
+  } while (0)
+
 namespace nanofs {
 
 template <typename T>
