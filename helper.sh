@@ -19,11 +19,13 @@ if [ "$WORK_TYPE" == "build" ]; then
     ninja
     cd -
 elif [ "$WORK_TYPE" == "run" ]; then
-    ./build/bin/FuseFs -f -d
+    # ./build/bin/FuseFs -f -d 
+    ./build/bin/FuseFs
 elif [ "$WORK_TYPE" == "ls" ]; then
     ls -R /home/zmy/fuse-test/store
 elif [ "$WORK_TYPE" == "mdtest" ]; then
-    mdtest -z 1 -b 2 -I 2 -i 1 -d /home/zmy/fuse-test/mp
+    # mdtest -z 1 -b 2 -I 2 -i 1 -d /home/zmy/fuse-test/mp
+    mdtest -n 1 -d /home/zmy/fuse-test/mp
 else
     echo "Invalid work type: $WORK_TYPE"
     echo "Usage: $0 <build|run|ls>"

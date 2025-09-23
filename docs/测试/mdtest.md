@@ -91,3 +91,20 @@ SUMMARY rate: (of 3 iterations)
    Tree creation             :      15772.672      12624.584      14323.823       1297.340
    Tree removal              :       2126.950       1956.225       2028.148         72.243
 ```
+
+## NanoFS-TableFSImpl
+
+mdtest '-n' '1' '-d' '/home/zmy/fuse-test/mp'
+SUMMARY rate: (of 1 iterations)
+     Operation                      Max            Min           Mean        Std Dev
+   ---------                      ---            ---           ----        -------
+   Directory creation        :       7760.240       7760.240       7760.240          0.000
+   Directory stat            :      37627.935      37627.935      37627.935          0.000
+   Directory removal         :      22867.074      22867.074      22867.074          0.000
+   File creation             :        114.042        114.042        114.042          0.000
+   File stat                 :      12455.937      12455.937      12455.937          0.000
+   File read                 :       3439.759       3439.759       3439.759          0.000
+   File removal              :       3618.128       3618.128       3618.128          0.000
+   Tree creation             :       7362.740       7362.740       7362.740          0.000
+   Tree removal              :      19659.884      19659.884      19659.884          0.000
+-- finished at 09/23/2025 18:41:41 --

@@ -25,6 +25,7 @@
 #include "common/utils/Path.h"
 #include "common/utils/Result.h"
 #include "common/utils/StatusCode.h"
+#include "fmt/core.h"
 #include "kv/KVStore.h"
 
 namespace nanofs::fuse {
@@ -83,9 +84,15 @@ class TableFs {
 
   void Drop() {
     std::filesystem::remove_all(nanofs::config::kv::kKvPath);
-    std::filesystem::remove_all(fileDir);
-    if (rootDirFd >= 0) {
-      close(rootDirFd);
+    std::filesystem::remove_all(fileDir_);
+    std::filesystem::remove_all(rootDir_);
+    std::filesystem::create_directory(rootDir_);
+    if (fileDirFd_ >= 0) {
+      ::close(fileDirFd_);
+    }
+    for (auto [_, handle] : trackedFiles_) {
+      if (handle->fd >= 0) ::close(handle->fd);
+      delete handle;
     }
   }
 
@@ -97,123 +104,252 @@ class TableFs {
   static constexpr const char *kRootKey = "0home";  // root parent inode id = 0
   static constexpr uint64_t kRootIno = 1;
 
-  Result<Void> init() {
-    rootDir = Path{config::fuse::kFuseStorePath};
-    fileDir = rootDir / "files";
-    XLOGF(INFO, "Tablefs storeDir: {}, fileDir: {}", rootDir.string(), fileDir.string());
+  Result<Void> Init() {
+    rootDir_ = Path{config::fuse::kFuseStorePath};
+    fileDir_ = rootDir_ / "files";
+    XLOGF(INFO, "Tablefs storeDir: {}, fileDir: {}", rootDir_.string(), fileDir_.string());
 
-    if (kvDb = kv::KVStore::create(); !kvDb) {
+    if (kvDb_ = kv::KVStore::create(); !kvDb_) {
       return makeError(StatusCode::kKVStoreOpenFailed, "KVStore open failed");
     }
 
-    if (!std::filesystem::create_directory(fileDir)) {
+    if (!std::filesystem::create_directory(fileDir_)) {
       return makeError(StatusCode::kPosixMkdirFailed, "mkdir failed");
     }
 
-    if (rootDirFd = open(rootDir.c_str(), O_PATH), fileDirFd = open(fileDir.c_str(), O_PATH);
-        rootDirFd < 0 || fileDirFd < 0) {
+    trackedFiles_[kRootIno] = new FileHandle();
+    auto rootHandle = trackedFiles_[kRootIno];
+
+    if (rootHandle->fd = ::open(rootDir_.c_str(), O_PATH), fileDirFd_ = ::open(fileDir_.c_str(), O_PATH);
+        rootHandle->fd < 0 || fileDirFd_ < 0) {
       return makeError(StatusCode::kKVStoreOpenFailed, "open root dir failed");
     }
 
-    auto root = kvDb->get(kRootKey);
-    if (root.hasError()) {
-      struct stat st;
-      fstat(rootDirFd, &st);
-      RETURN_ON_ERROR(kvDb->put(kRootKey, InodeSerde::encodeValue(kRootIno, &st)));
-    }
+    rootHandle->inodeKey = InodeSerde::encodeKey(kRootIno, kRootKey);
+    ::fstat(rootHandle->fd, &rootStat_);
+    RETURN_ON_ERROR(kvDb_->put(rootHandle->inodeKey, InodeSerde::encodeValue(kRootIno, &rootStat_)));
 
     return Void{};
   }
   /**
    * @param  e: 出参,如果成功就设置
    */
-  Result<Void> lookUp(const fuse_ino_t parent, const char *name, fuse_entry_param &e) {
+  Result<Void> LookUp(const fuse_ino_t parent, const char *name, fuse_entry_param &e) {
     auto key = InodeSerde::encodeKey(parent, name);
-    auto inode = kvDb->get(key);
+    auto inode = kvDb_->get(key);
     if (inode.hasError()) {
-      return makeError(StatusCode::kKVStoreGetError, "inode not found");
+      return makeError(StatusCode::kKVStoreGetError, fmt::format("inode {}{} not found", parent, name));
     }
     e.ino = InodeSerde::decodeValueIno(*inode);
     e.attr = *InodeSerde::decodeValueStat(*inode);
-    e.attr_timeout = timeout;
-    e.entry_timeout = timeout;
+    e.attr_timeout = timeout_;
+    e.entry_timeout = timeout_;
+
+    {
+      std::unique_lock<std::mutex> l(mu_);
+      if (!trackedFiles_.contains(e.ino)) {
+        trackedFiles_[e.ino] = new FileHandle{key, -1};
+      }
+    }
+
     return Void{};
   }
   /**
    * @param  e: 出参
    * @param  fi: 出参
    */
-  Result<Void> create(fuse_ino_t parent,
+  Result<Void> Create(fuse_ino_t parent,
                       const char *name,
                       mode_t mode,
                       struct fuse_file_info *fi,
                       fuse_entry_param &e) {
-    int fd = ::openat(fileDirFd, name, O_CREAT, mode);
-    if (fd == -1) {
-      return makeError(StatusCode::kPosixOpenFailed, "open file failed");
-    }
-    auto fileHandle = new FileHandle{InodeSerde::encodeKey(parent, name), fd};
-    auto ino = nextIno.fetch_add(1);
     {
-      std::unique_lock<std::mutex> l(mu);
-      trackedFiles[ino] = fileHandle;
+      std::unique_lock<std::mutex> l(mu_);
+      auto pfh = trackedFiles_[parent];
+      assert(pfh && pfh->fd != -1);
+      int fd = ::openat(pfh->fd, name, O_CREAT, mode);
+      if (fd == -1) {
+        return makeError(StatusCode::kPosixOpenFailed, "open file failed");
+      }
+
+      auto fileHandle = new FileHandle{InodeSerde::encodeKey(parent, name), fd};
+      auto ino = nextIno_.fetch_add(1);
+      if (::fstat(fd, &e.attr) == -1) {
+        delete fileHandle;
+        return makeError(StatusCode::kPosixStatFailed, "stat file failed");
+      }
+      if (kvDb_->put(fileHandle->inodeKey, InodeSerde::encodeValue(ino, &e.attr)).hasError()) {
+        delete fileHandle;
+        return makeError(StatusCode::kKVStoreSetError, "put inode failed");
+      }
+      trackedFiles_[ino] = fileHandle;
+
+      e.ino = ino;
+      fi->fh = (uint64_t)fileHandle;
     }
-    if (fstat(fd, &e.attr) == -1) {
-      return makeError(StatusCode::kPosixStatFailed, "stat file failed");
-    }
-    if (kvDb->put(fileHandle->inodeKey, InodeSerde::encodeValue(ino, &e.attr)).hasError()) {
-      return makeError(StatusCode::kKVStoreSetError, "put inode failed");
-    }
-    e.ino = ino;
-    fi->fh = (uint64_t)fileHandle;
+
     return Void{};
   }
 
-  Result<size_t> getXattr(fuse_ino_t ino, const char *name, size_t size, char *value) {
+  Result<size_t> GetXattr(fuse_ino_t ino, const char *name, size_t size, char *value) {
+    std::unique_lock<std::mutex> l(mu_);
     FileHandle *fh{nullptr};
-    {
-      std::unique_lock<std::mutex> l(mu);
-      if (trackedFiles.contains(ino)) {
-        fh = trackedFiles[ino];
-      }
+    if (trackedFiles_.contains(ino)) {
+      fh = trackedFiles_[ino];
     }
     if (fh == nullptr) {
       return makeError(StatusCode::kKVStoreGetError, "inode not found");
     }
 
-    auto sz = getxattr(InodeSerde::decodeKeyName(fh->inodeKey).data(), name, value, size);
+    auto sz = ::getxattr(InodeSerde::decodeKeyName(fh->inodeKey).data(), name, value, size);
     if (sz == -1) {
       return makeError(StatusCode::kPosixGetXattrFailed, "getxattr failed");
     }
     return sz;
   }
-
-  void release(fuse_ino_t ino) {
-    std::unique_lock<std::mutex> l(mu);
-    close(trackedFiles[ino]->fd);
-    delete trackedFiles[ino];
-    trackedFiles.erase(ino);
+  /**
+   * @param  st: out
+   */
+  Result<Void> GetAttr(fuse_ino_t ino, nanofs_stat_t *st) {
+    if (ino == 1) {
+      memcpy(st, &rootStat_, sizeof(rootStat_));
+      return Void{};
+    }
+    return Void{};
   }
+
+  Result<Void> Mkdir(fuse_ino_t parent, const char *name, mode_t mode, fuse_entry_param &e) {
+    FileHandle *pfh{nullptr};
+    {
+      std::unique_lock<std::mutex> l(mu_);
+      if (trackedFiles_.contains(parent)) {
+        pfh = trackedFiles_[parent];
+      }
+    }
+    assert(!parent);
+
+    auto res = ::mkdirat(pfh->fd, name, mode);
+    if (res == -1) {
+      return makeError(StatusCode::kPosixMkdirFailed, "mkdirat failed");
+    }
+    int newFd = ::openat(pfh->fd, name, O_PATH);
+    if (newFd == -1) {
+      return makeError(StatusCode::kPosixOpenFailed, "openat failed");
+    }
+    if (::fstat(newFd, &e.attr) == -1) {
+      return makeError(StatusCode::kPosixStatFailed, "stat failed");
+    }
+
+    auto inodeKey = InodeSerde::encodeKey(parent, name);
+    auto inode = nextIno_.fetch_add(1);
+    {
+      std::unique_lock<std::mutex> l(mu_);
+      trackedFiles_[inode] = new FileHandle{inodeKey, newFd};
+      if (kvDb_->put(trackedFiles_[inode]->inodeKey, InodeSerde::encodeValue(inode, &e.attr)).hasError()) {
+        return makeError(StatusCode::kKVStoreSetError, "put inode failed");
+      }
+    }
+
+    e.ino = inode;
+    return Void{};
+  }
+
+  Result<Void> Rmdir(fuse_ino_t parent, const char *name) {
+    auto inodeKey = InodeSerde::encodeKey(parent, name);
+    if (auto value = kvDb_->get(inodeKey); value) {
+      auto ino = InodeSerde::decodeValueIno(*value);
+      //   Release(ino);
+      Remove(ino);
+      auto name = InodeSerde::decodeKeyName(inodeKey);
+      ::rmdir(name.data());
+      kvDb_->remove(inodeKey);
+    }
+    return Void{};
+  }
+
+  Result<Void> Open(fuse_ino_t ino, struct fuse_file_info *fi) {
+    if ((fi->flags & O_ACCMODE) == O_WRONLY) {
+      fi->flags &= ~O_ACCMODE;
+      fi->flags |= O_RDWR;
+    }
+
+    if (fi->flags & O_APPEND) fi->flags &= ~O_APPEND;
+
+    {
+      std::unique_lock<std::mutex> l(mu_);
+      auto fh = trackedFiles_[ino];
+      auto pIno = InodeSerde::decodeKeyParentIno(fh->inodeKey);
+      assert(trackedFiles_.contains(pIno));
+      XLOGF(DBG,
+            "open ino: {}, pIno: {},pfd {}, name {}",
+            ino,
+            pIno,
+            trackedFiles_[pIno]->fd,
+            InodeSerde::decodeKeyName(fh->inodeKey).data());
+      fh->fd = ::openat(trackedFiles_[pIno]->fd, InodeSerde::decodeKeyName(fh->inodeKey).data(), fi->flags);
+      if (fh->fd == -1) {
+        return makeError(StatusCode::kPosixOpenFailed, "openat failed");
+      }
+      fi->fh = (uint64_t)fh;
+    }
+
+    return Void{};
+  }
+
+  void Unlink(fuse_ino_t parent, const char *name) {
+    auto inodeKey = InodeSerde::encodeKey(parent, name);
+
+    if (auto value = kvDb_->get(inodeKey); value) {
+      auto st = InodeSerde::decodeValueStat(*value);
+      bool isDir = st->st_mode & S_IFDIR;
+
+      {
+        std::unique_lock<std::mutex> l(mu_);
+        auto pfh = trackedFiles_[parent];
+        ::unlinkat(pfh->fd, name, isDir ? AT_REMOVEDIR : 0);
+      }
+
+      Remove(InodeSerde::decodeValueIno(*value));
+      kvDb_->remove(inodeKey);
+    }
+  }
+
+  void Release(fuse_ino_t ino) {
+    std::unique_lock<std::mutex> l(mu_);
+    ::close(trackedFiles_[ino]->fd);
+    trackedFiles_[ino]->fd = -1;
+  }
+
+  void Remove(fuse_ino_t ino) {
+    std::unique_lock<std::mutex> l(mu_);
+    ::close(trackedFiles_[ino]->fd);
+    trackedFiles_[ino]->fd = -1;
+    delete trackedFiles_[ino];
+    trackedFiles_.erase(ino);
+  }
+
+  double Timeout() { return timeout_; }
 
  private:
   // fields
-  std::unique_ptr<kv::KVStore> kvDb;
-  Path rootDir;
-  Path fileDir;
-  int rootDirFd = -1;
-  int fileDirFd = -1;
-  double timeout{86400.0};
+  std::unique_ptr<kv::KVStore> kvDb_;
+  Path rootDir_;
+  Path fileDir_;
+  int fileDirFd_ = -1;
+  double timeout_{86400.0};
 
-  std::atomic<uint64_t> nextIno{2};
+  nanofs_stat_t rootStat_{};
 
-  std::mutex mu;
-  std::unordered_map<uint64_t, FileHandle *> trackedFiles;
+  std::atomic<uint64_t> nextIno_{2};
+
+  std::mutex mu_;
+  std::unordered_map<uint64_t, FileHandle *> trackedFiles_;
 };
 
 }  // namespace
 
 static TableFs fs;
-Result<Void> InitFs() { return fs.init(); }
+Result<Void> InitFs() { return fs.Init(); }
 
 static void nanofs_init(void *userdata, struct fuse_conn_info *conn) {
   XLOG(INFO, "nanofs_init");
@@ -249,27 +385,13 @@ static void nanofs_lookup(fuse_req_t req, fuse_ino_t parent, const char *name) {
   XLOGF(INFO, "nanofs_lookup parent: {}, name: {}", parent, name);
 
   fuse_entry_param e{};
-  if (auto res = fs.lookUp(parent, name, e); res.hasError()) {
+  if (auto res = fs.LookUp(parent, name, e); res.hasError()) {
     XLOGF(DBG, "{}", std::move(res));
     fuse_reply_err(req, ENOENT);
     return;
   }
 
   fuse_reply_entry(req, &e);
-
-  //   auto key = makeInodeKey(parent, name);
-  //   auto inode = fs.kvDb->get(key);
-  //   if (inode.hasError()) {
-  //     XLOGF(INFO, "lookup inode: {} not found", key);
-  //     fuse_reply_err(req, ENOENT);
-  //     return;
-  //   }
-
-  //   e.ino = InodeSerde::decodeValueIno(*inode);
-  //   e.attr = *InodeSerde::decodeValueStat(*inode);
-  //   e.attr_timeout = fs.timeout;
-  //   e.entry_timeout = fs.timeout;
-  //   fuse_reply_entry(req, &e);
 }
 
 static void nanofs_forget(fuse_req_t req, fuse_ino_t ino, uint64_t nlookup) {
@@ -277,13 +399,23 @@ static void nanofs_forget(fuse_req_t req, fuse_ino_t ino, uint64_t nlookup) {
   (void)ino;
   (void)nlookup;
   XLOGF(INFO, "nanofs_forget ino: {}, nlookup: {}", ino, nlookup);
+  fuse_reply_none(req);
 }
 
 static void nanofs_getattr(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi) {
   (void)req;
   (void)ino;
   (void)fi;
-  XLOGF(INFO, "getattr ino: {}", ino);
+  XLOGF(INFO, "getattr ino: {}, fi {}", ino, (uint64_t)fi);
+  assert(!fi);
+  nanofs_stat_t st{};
+  auto res = fs.GetAttr(ino, &st);
+  if (res.hasError()) {
+    XLOGF(DBG, "{}:{}", std::move(res), strerror(errno));
+    fuse_reply_err(req, errno);
+    return;
+  }
+  fuse_reply_attr(req, &st, fs.Timeout());
 }
 
 static void nanofs_setattr(fuse_req_t req, fuse_ino_t ino, struct stat *attr, int to_set, struct fuse_file_info *fi) {
@@ -310,6 +442,16 @@ static void nanofs_mkdir(fuse_req_t req, fuse_ino_t parent, const char *name, mo
   (void)name;
   (void)mode;
   XLOGF(INFO, "mkdir parent: {}, name: {}, mode: {}", parent, name, mode);
+
+  fuse_entry_param e{};
+  auto res = fs.Mkdir(parent, name, mode, e);
+  if (res.hasError()) {
+    XLOGF(DBG, "{}:{}", std::move(res), strerror(errno));
+    fuse_reply_err(req, errno);
+    return;
+  }
+
+  fuse_reply_entry(req, &e);
 }
 
 static void nanofs_rmdir(fuse_req_t req, fuse_ino_t parent, const char *name) {
@@ -317,6 +459,8 @@ static void nanofs_rmdir(fuse_req_t req, fuse_ino_t parent, const char *name) {
   (void)parent;
   (void)name;
   XLOGF(INFO, "rmdir parent: {}, name: {}", parent, name);
+  auto res = fs.Rmdir(parent, name);
+  fuse_reply_err(req, 0);
 }
 
 static void nanofs_rename(fuse_req_t req,
@@ -338,7 +482,14 @@ static void nanofs_open(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *f
   (void)req;
   (void)ino;
   (void)fi;
-  XLOGF(INFO, "open ino: {}", ino);
+  XLOGF(INFO, "open ino: {}, fi: {}, fi->fh {}", ino, (uint64_t)fi, fi->fh);
+  auto res = fs.Open(ino, fi);
+  if (res.hasError()) {
+    XLOGF(DBG, "{}:{}", std::move(res), strerror(errno));
+    fuse_reply_err(req, errno);
+    return;
+  }
+  fuse_reply_open(req, fi);
 }
 
 static void nanofs_read(fuse_req_t req, fuse_ino_t ino, size_t size, off_t offset, struct fuse_file_info *fi) {
@@ -376,6 +527,9 @@ static void nanofs_unlink(fuse_req_t req, fuse_ino_t parent, const char *name) {
   (void)parent;
   (void)name;
   XLOGF(INFO, "unlink parent: {}, name: {}", parent, name);
+
+  fs.Unlink(parent, name);
+  fuse_reply_err(req, 0);
 }
 
 static void nanofs_symlink(fuse_req_t req, const char *link, fuse_ino_t parent, const char *name) {
@@ -411,7 +565,7 @@ static void nanofs_release(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info
   XLOGF(INFO, "release ino: {}", ino);
 
   fi->fh = 0;
-  fs.release(ino);
+  fs.Release(ino);
   fuse_reply_err(req, 0);
 }
 
@@ -482,7 +636,7 @@ static void nanofs_getxattr(fuse_req_t req, fuse_ino_t ino, const char *name, si
   (void)size;
   XLOGF(INFO, "getxattr ino: {}, name: {}, size: {}", ino, name, size);
   std::string value(size, 0);
-  auto res = fs.getXattr(ino, name, size, value.data());
+  auto res = fs.GetXattr(ino, name, size, value.data());
   if (res.hasError()) {
     XLOGF(DBG, "{}:{}", std::move(res), strerror(errno));
     fuse_reply_err(req, errno);
@@ -516,6 +670,8 @@ static void nanofs_access(fuse_req_t req, fuse_ino_t ino, int mask) {
   (void)ino;
   (void)mask;
   XLOGF(INFO, "access ino: {}, mask: {}", ino, mask);
+  assert(mask == 0);
+  fuse_reply_err(req, 0);
 }
 
 static void nanofs_create(fuse_req_t req, fuse_ino_t parent, const char *name, mode_t mode, struct fuse_file_info *fi) {
@@ -527,7 +683,7 @@ static void nanofs_create(fuse_req_t req, fuse_ino_t parent, const char *name, m
   XLOGF(INFO, "create parent: {}, name: {}, mode: {}", parent, name, mode);
 
   fuse_entry_param e{};
-  auto res = fs.create(parent, name, mode, fi, e);
+  auto res = fs.Create(parent, name, mode, fi, e);
   if (res.hasError()) {
     XLOGF(DBG, "{}", std::move(res));
     fuse_reply_err(req, errno);
@@ -631,7 +787,8 @@ static void nanofs_forget_multi(fuse_req_t req, size_t count, struct fuse_forget
   (void)req;
   (void)count;
   (void)forgets;
-  XLOGF(INFO, "forget_multi");
+  XLOGF(INFO, "forget_multi , forgets: ino {}, nlookup {}", forgets->ino, forgets->nlookup);
+  fuse_reply_none(req);
 }
 
 static void nanofs_flock(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi, int op) {

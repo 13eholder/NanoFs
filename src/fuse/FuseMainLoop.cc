@@ -4,6 +4,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <folly/ScopeGuard.h>
+#include <folly/logging/Init.h>
+#include <folly/logging/LogLevel.h>
+#include <folly/logging/LoggerDB.h>
 #include <folly/logging/xlog.h>
 #include <functional>
 #include <fuse3/fuse_opt.h>
@@ -17,6 +20,7 @@
 namespace nanofs::fuse {
 
 int FuseMainLoop(int argc, char *argv[], const std::string &mountPoint) {
+  folly::initLogging("DBG");
   if (auto &&result = InitFs(); result.hasError()) {
     XLOGF(ERR, "InitFs error: {}", result.error());
     return 1;
