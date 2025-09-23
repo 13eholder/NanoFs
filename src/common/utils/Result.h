@@ -53,7 +53,7 @@ template <typename T>
 struct formatter<folly::Expected<T, nanofs::Status>> : formatter<T> {
   template <typename FormatContext>
   auto format(const folly::Expected<T, nanofs::Status> &r, FormatContext &ctx) const {
-    if (r.hasError()) return fmt::formatter<nanofs::Status>::format(r.error(), ctx);
+    if (r.hasError()) return fmt::format_to(ctx.out(), "{}", r.error());
     return fmt::formatter<T>::format(r.value(), ctx);
   }
 };
