@@ -1,1 +1,1 @@
-target_add_lib(nanofs_fuse fuse3 common kv)
+target_add_lib(nanofs_fuse fuse3 common storage)

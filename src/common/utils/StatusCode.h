@@ -23,7 +23,9 @@ using status_code_t = uint16_t;
 #undef STATUS
 
 namespace StatusCode {
-std::string_view toString(status_code_t code);
-}
 
+std::string_view toString(status_code_t code);
+int toErrno(status_code_t code);
+
+}  // namespace StatusCode
 }  // namespace nanofs

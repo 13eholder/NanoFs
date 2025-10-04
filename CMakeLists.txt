@@ -14,11 +14,27 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     set(CMAKE_CXX_LINK_FLAGS "${CMAKE_CXX_LINK_FLAGS} -latomic")
 endif()
 
+# 64位支持
+add_compile_definitions(-D_FILE_OFFSET_BITS=64)
+
 # folly shit
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64")
     add_compile_options(-msse4.2 -mavx2)
 endif()
 
+message(STATUS "CMAKE Build Type ${CMAKE_BUILD_TYPE}")
+
+include(cmake/Sanitizers.cmake)
+
+if((NOT DEFINED NANOFS_SANITIZER) AND (CMAKE_BUILD_TYPE STREQUAL "debug"))
+    message(STATUS "Build with Address Sanitizer.")
+    set(SANITIZER "ASAN" CACHE STRING "Sanitizer: ASAN, MSAN, UBSAN, TSAN" FORCE)
+elseif(DEFINED NANOFS_SANITIZER)
+    message(STATUS "Build with ${NANOFS_SANITIZER} Santinizer.")
+    set(SANITIZER "${NANOFS_SANITIZER}" CACHE STRING "Sanitizer: ASAN, MSAN, UBSAN, TSAN" FORCE)
+else()
+    message(STATUS "Build with no Sanitizer.")
+endif()
 
 add_subdirectory("third_party/fmt" EXCLUDE_FROM_ALL)
 add_subdirectory("third_party/googletest" EXCLUDE_FROM_ALL)

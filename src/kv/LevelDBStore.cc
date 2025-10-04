@@ -69,7 +69,7 @@ Result<Void> LevelDBStore::LevelDBBatchOperations::commit() {
   }
   return Void{};
 }
-void LevelDBStore::LevelDBBatchOperations::destroy() {}
+void LevelDBStore::LevelDBBatchOperations::destroy() { delete this; }
 
 KVStore::BatchOptionPtr LevelDBStore::createBatchOps() { return BatchOptionPtr{new LevelDBBatchOperations(*db_)}; }
 

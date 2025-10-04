@@ -20,11 +20,16 @@
 namespace nanofs::fuse {
 
 int FuseMainLoop(int argc, char *argv[], const std::string &mountPoint) {
-  folly::initLogging("DBG");
+  folly::initLogging(config::fuse::kLoggingLevel);
   if (auto &&result = InitFs(); result.hasError()) {
     XLOGF(ERR, "InitFs error: {}", result.error());
     return 1;
   }
+  // 在ExitHook之前声明,防止stack-after-use
+  fuse_args args = FUSE_ARGS_INIT(0, nullptr);
+  fuse_cmdline_opts opts;
+  fuse_loop_config *config{nullptr};
+  fuse_session *se{nullptr};
   // 获取FuseOpts
   // 创建清理函数并注册到SCOPE_EXIT
   // 初始化FuseArgs并解析参数
@@ -36,7 +41,6 @@ int FuseMainLoop(int argc, char *argv[], const std::string &mountPoint) {
     }
   };
 
-  fuse_args args = FUSE_ARGS_INIT(0, nullptr);
   // 第一个参数一定是程序名
   for (int i = 0; i < argc; i++) {
     fuse_opt_add_arg(&args, argv[i]);
@@ -54,7 +58,6 @@ int FuseMainLoop(int argc, char *argv[], const std::string &mountPoint) {
   fuse_opt_add_arg(&args, "fsname=nanofs");
   fuse_opt_add_arg(&args, mountPoint.c_str());
 
-  fuse_cmdline_opts opts;
   if (fuse_parse_cmdline(&args, &opts)) {
     XLOGF(ERR, "fuse_parse_cmdline failed: {}", strerror(errno));
     return 1;
@@ -75,7 +78,7 @@ int FuseMainLoop(int argc, char *argv[], const std::string &mountPoint) {
     fuse_lowlevel_version();
   }
 
-  fuse_loop_config *config = fuse_loop_cfg_create();
+  config = fuse_loop_cfg_create();
   if (!config) {
     XLOG(ERR, "fuse_loop_cfg_create failed");
     return 1;
@@ -84,7 +87,7 @@ int FuseMainLoop(int argc, char *argv[], const std::string &mountPoint) {
 
   const auto &fuse_ops = getFuseOps();
 
-  fuse_session *se = fuse_session_new(&args, &fuse_ops, sizeof(fuse_ops), nullptr);
+  se = fuse_session_new(&args, &fuse_ops, sizeof(fuse_ops), nullptr);
   if (!se) {
     XLOG(ERR, "fuse_session_new failed");
     return 1;

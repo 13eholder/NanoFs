@@ -1,6 +1,7 @@
 /.cache
 /.vscode
 /build
+/build_*
 /debug
 /release
 /clang

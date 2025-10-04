@@ -2,25 +2,33 @@
 
 set -e
 
-if [ "$#" -ne 1 ]; then
-    echo "Usage: $0 <build|run|ls>"
+if [ "$#" -gt 2 ]; then
+    echo "Usage: $0 <build|run|ls> [build_type]"
     exit 1
 fi
 
 WORK_TYPE=$1
+BUILD_TYPE=$2
+BUILD_DIR="build_${BUILD_TYPE}"
 
 if [ "$WORK_TYPE" == "build" ]; then
-    cmake -S . -B build \
+    cmake -S . -B ${BUILD_DIR} \
         -DCMAKE_CXX_COMPILER=clang++-17 \
         -DCMAKE_C_COMPILER=clang-17 \
-        -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+        -DCMAKE_BUILD_TYPE=${BUILD_TYPE} \
         -G Ninja
-    cd build
+    cd ${BUILD_DIR}
     ninja
     cd -
+elif [ "$WORK_TYPE" == "rebuild" ]; then
+    cd ${BUILD_DIR}
+    ninja
+    cd -
+elif [ "$WORK_TYPE" == "clean" ]; then
+    rm -rf ${BUILD_DIR}
 elif [ "$WORK_TYPE" == "run" ]; then
-    # ./build/bin/FuseFs -f -d 
-    ./build/bin/FuseFs
+    # ./${BUILD_DIR}/bin/FuseFs -f -d
+    ./${BUILD_DIR}/bin/FuseFs -f 
 elif [ "$WORK_TYPE" == "ls" ]; then
     ls -R /home/zmy/fuse-test/store
 elif [ "$WORK_TYPE" == "mdtest" ]; then
@@ -28,7 +36,7 @@ elif [ "$WORK_TYPE" == "mdtest" ]; then
     mdtest -n 1 -d /home/zmy/fuse-test/mp
 else
     echo "Invalid work type: $WORK_TYPE"
-    echo "Usage: $0 <build|run|ls>"
+    echo "Usage: $0 <build|run|ls> [build_type]"
     exit 1
 fi
 
