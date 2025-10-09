@@ -1,7 +1,9 @@
 #include "storage/FileEngine.h"
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fcntl.h>
 #include <folly/Likely.h>
@@ -17,15 +19,13 @@ namespace detail {
 
 class PosixFileHandle : public FileHandle {
  public:
-  PosixFileHandle(int fd, uint64_t fh)
+  explicit PosixFileHandle(int fd, uint64_t fh)
       : fd_{fd},
         fh_(fh) {}
 
   ~PosixFileHandle() override { this->close(); }
 
   uint64_t handle() override { return fh_; }
-  //   void ref(uint64_t n) override { ref_ += n; }
-  //   void unref(uint64_t n) override;
 
   Result<Void> close() override {
     if (fd_ != -1) {
@@ -37,30 +37,37 @@ class PosixFileHandle : public FileHandle {
     }
     return Void{};
   }
-  Result<Void> read(uint64_t offset, std::span<char> buf) override {
-    if (UNLIKELY(::pread(fd_, buf.data(), buf.size(), offset) == -1)) {
+  Result<size_t> read(uint64_t offset, std::span<char> buf) override {
+    auto res = ::pread(fd_, buf.data(), buf.size(), offset);
+    if (UNLIKELY(res == -1)) {
       return makeError(StatusCode::kPosixReadFailed, "read file failed");
     }
-    return Void{};
+    return res;
   }
-  Result<Void> write(uint64_t offset, std::span<const char> buf) override {
-    if (UNLIKELY(::pwrite(fd_, buf.data(), buf.size(), offset) == -1)) {
+  Result<size_t> write(uint64_t offset, std::span<const char> buf) override {
+    auto res = ::pwrite(fd_, buf.data(), buf.size(), offset);
+    if (UNLIKELY(res == -1)) {
       return makeError(StatusCode::kPosixWriteFailed, "write file failed");
     }
-    return Void{};
+    return res;
   }
+
   Result<Void> flush() override {
     if (UNLIKELY(::fsync(fd_) == -1)) {
       return makeError(StatusCode::kPosixFsyncFailed, "flush file failed");
     }
     return Void{};
   }
-  void destroy() override { delete this; }
+  void destroy() override {
+    if (LIKELY(fd_ != -1)) {
+      this->close();
+    }
+    delete this;
+  }
 
  private:
   int fd_{-1};
   const uint64_t fh_{0};
-  //   uint64_t ref_{0};
 };
 
 }  // namespace detail

@@ -23,6 +23,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64")
 endif()
 
 message(STATUS "CMAKE Build Type ${CMAKE_BUILD_TYPE}")
+if(CMAKE_BUILD_TYPE STREQUAL "debug")
+    set(CMAKE_BUILD_TYPE "Debug")
+endif()
 
 include(cmake/Sanitizers.cmake)
 

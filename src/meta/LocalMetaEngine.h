@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <folly/Synchronized.h>
 
 #include "common/utils/Config.h"
 #include "common/utils/Result.h"
@@ -22,12 +23,18 @@ class LocalMetaEngine : public MetaEngine {
 
   Result<Void> init() override;
   Result<Entry> lookUp(Ino parent, std::string_view name) override;
+  Result<Ino> lookUpIno(Ino parent, std::string_view name) override;
+  Result<Entry> lookUpEntry(Ino ino, std::string_view name) override;
+
   Result<Entry> mkNod(Ino parent, std::string_view name, Type type, uint16_t mode) override;
+  Result<Void> unlink(Ino parent, std::string_view name) override;
+
+  ssize_t getXattr(Ino ino, std::string_view key, std::span<char> value) override;
+  Result<Attr> getAttr(Ino ino, std::string_view name) override;
 
  private:
   std::unique_ptr<kv::KVStore> db_;
   std::atomic<Ino> nextIno_{2};
-  struct stat rootStat_ {};
 };
 
 }  // namespace nanofs::meta

@@ -1,16 +1,22 @@
 #include <algorithm>
+#include <cassert>
+#include <cerrno>
+#include <cstddef>
+#include <cstdint>
+#include <fcntl.h>
 #include <folly/Likely.h>
 #include <folly/logging/xlog.h>
 #include <fuse/FuseOps.h>
 #include <fuse3/fuse.h>
 #include <fuse3/fuse_lowlevel.h>
+#include <span>
+#include <sys/types.h>
 #include <vector>
 
 #include "common/utils/Config.h"
 #include "common/utils/Result.h"
 #include "common/utils/Status.h"
 #include "common/utils/StatusCode.h"
-#include "fmt/core.h"
 #include "meta/Layout.h"
 #include "meta/MetaEngine.h"
 #include "storage/StorageEngine.h"
@@ -35,6 +41,11 @@ Result<meta::Type> mode2type(uint16_t mode) {
   return makeError(StatusCode::kUnknown, fmt::format("unsupported mode: {}", mode));
 }
 
+struct InodeCacheEntry {
+  meta::Entry e;
+  int ref{0};
+};
+
 class FuseClient {
  public:
   FuseClient() = default;
@@ -46,7 +57,24 @@ class FuseClient {
     return Void{};
   }
 
-  Result<meta::Entry> lookUp(fuse_ino_t parent, std::string_view name) { return meta_->lookUp(parent, name); }
+  Result<meta::Entry> lookUp(fuse_ino_t parent, std::string_view name) {
+    auto ino = meta_->lookUpIno(parent, name);
+    RETURN_ON_ERROR(ino);
+
+    {
+      auto wlock = inoCache.wlock();
+      if (wlock->contains(*ino)) {
+        ++wlock->at(*ino).ref;
+        return wlock->at(*ino).e;
+      }
+    }
+
+    auto entry = meta_->lookUpEntry(*ino, name);
+    RETURN_ON_ERROR(entry);
+    inoCache.wlock()->emplace(*ino, InodeCacheEntry{entry.value(), 1});
+    return entry;
+  }
+
   Result<std::pair<meta::Entry, uint64_t>> create(fuse_ino_t parent,
                                                   std::string_view name,
                                                   uint16_t mode,
@@ -61,30 +89,75 @@ class FuseClient {
     auto handle = std::move(handleRes).value();
     auto fh = handle->handle();
 
-    {
-      std::lock_guard<std::mutex> guard(handleMu_);
-      handles_[entry->ino].push_back(std::move(handle));
-      handle2ino_[fh] = entry->ino;
-    }
+    handles_.withWLock([&](auto &wlock) { wlock[entry->ino].push_back(std::move(handle)); });
+
+    inoCache.wlock()->emplace(entry->ino, InodeCacheEntry{entry.value(), 1});
 
     return std::make_pair(std::move(entry).value(), fh);
   }
 
-  void release(uint64_t fh) {
-    std::lock_guard<std::mutex> guard(handleMu_);
-    if (!handle2ino_.contains(fh)) {
-      return;
+  Result<uint64_t> open(fuse_ino_t ino, uint32_t flags) {
+    auto name = inoCache.withWLock([ino](auto &wlock) {
+      ++wlock[ino].ref;
+      return wlock[ino].e.name;
+    });
+
+    auto handleRes = storage_->openFile(ino, name, 0, flags);
+    RETURN_ON_ERROR(handleRes);
+    auto handle = std::move(handleRes).value();
+    auto fh = handle->handle();
+    handles_.withWLock([&](auto &wlock) { wlock[ino].push_back(std::move(handle)); });
+    return fh;
+  }
+
+  ssize_t getXattr(fuse_ino_t ino, std::string_view key, std::span<char> value) {
+    return meta_->getXattr(ino, key, value);
+  }
+
+  Result<size_t> write(fuse_ino_t ino, uint64_t fh, uint64_t off, std::span<const char> buf) {
+    return handles_.withRLock([&](auto &rlock) {
+      auto &hs = rlock.at(ino);
+      auto iter = std::find_if(hs.begin(), hs.end(), [fh](auto &h) { return (h->handle()) == fh; });
+      auto handle = iter->get();
+      return handle->write(off, buf);
+    });
+  }
+
+  Result<meta::Attr> getAttr(fuse_ino_t ino) {
+    if (auto rlock = inoCache.rlock(); rlock->contains(ino)) {
+      return rlock->at(ino).e.attr;
     }
-    auto ino = handle2ino_[fh];
-    auto &hs = handles_[ino];
-    auto iter = std::find_if(hs.begin(), hs.end(), [fh](auto &h) { return (h->handle()) == fh; });
-    if (iter != hs.end()) {
-      hs.erase(iter);
-    }
-    if (hs.empty()) {
-      handles_.erase(ino);
-    }
-    handle2ino_.erase(fh);
+    assert(ino == 1);
+    return meta_->getAttr(ino, meta::kRootName);
+  }
+
+  Result<Void> unlink(fuse_ino_t parent, std::string_view name) { return meta_->unlink(parent, name); }
+
+  void forget_one(fuse_ino_t ino, uint64_t n) {
+    auto closed = inoCache.withWLock([&](auto &wlock) {
+      wlock[ino].ref -= n;
+      if (wlock[ino].ref <= 0) {
+        wlock.erase(ino);
+        XLOGF(DBG, "fuseClient release meta cache {}", ino);
+        return true;
+      }
+      return false;
+    });
+    // 使用本地存储时内核会对fd引用计数,不需要手动操作
+    (void)closed;
+  }
+
+  void release(fuse_ino_t ino, uint64_t fh) {
+    handles_.withWLock([&](auto &wlock) {
+      auto &hs = wlock[ino];
+      auto iter = std::find_if(hs.begin(), hs.end(), [fh](auto &h) { return (h->handle()) == fh; });
+      if (iter != hs.end()) {
+        hs.erase(iter);
+      }
+      if (hs.empty()) {
+        wlock.erase(ino);
+      }
+    });
   }
 
  private:
@@ -93,10 +166,13 @@ class FuseClient {
 
   std::unique_ptr<storage::StorageEngine> storage_ = storage::StorageEngine::createStorageEngine();
   // track files
-  std::mutex handleMu_;
   // ino -> handles, a file may be opened by mutiple clients
-  std::unordered_map<uint64_t, std::vector<storage::FileHandlePtr>> handles_;
-  std::unordered_map<uint64_t, uint64_t> handle2ino_;
+  // release时释放
+  folly::Synchronized<std::unordered_map<fuse_ino_t, std::vector<storage::FileHandlePtr>>> handles_;
+  // open & lookup & link 时增加引用计数
+  // forget 时减少引用计数
+  // 引用计数为0时移除
+  folly::Synchronized<std::unordered_map<fuse_ino_t, InodeCacheEntry>> inoCache;
 };
 
 static FuseClient fuseClient;
@@ -146,22 +222,30 @@ static void nanofs_lookup(fuse_req_t req, fuse_ino_t parent, const char *name) {
   e.attr.st_mode = entry->attr.mode;
   e.attr.st_nlink = entry->attr.link;
   e.attr.st_size = entry->attr.size;
-  // TODO: set timeout
+  e.attr_timeout = config::fuse::kTimeout;
+  e.entry_timeout = config::fuse::kTimeout;
   fuse_reply_entry(req, &e);
 }
 
 static void nanofs_forget(fuse_req_t req, fuse_ino_t ino, uint64_t nlookup) {
-  (void)req;
-  (void)ino;
-  (void)nlookup;
   XLOGF(INFO, "nanofs_forget ino: {}, nlookup: {}", ino, nlookup);
+
+  fuseClient.forget_one(ino, nlookup);
+
+  fuse_reply_none(req);
 }
 
 static void nanofs_getattr(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi) {
-  (void)req;
-  (void)ino;
   (void)fi;
-  XLOGF(INFO, "getattr ino: {}, fi {}", ino, (uint64_t)fi);
+  XLOGF(INFO, "getattr ino: {}", ino);
+
+  auto res = fuseClient.getAttr(ino);
+  FUSE_LOG_RETURN_ON_ERROR(req, res, ENOENT, DBG, "nanofs_getattr error: {}:{}");
+  struct stat st {};
+  st.st_mode = res->mode;
+  st.st_nlink = res->link;
+  st.st_size = res->size;
+  fuse_reply_attr(req, &st, config::fuse::kTimeout);
 }
 
 static void nanofs_setattr(fuse_req_t req, fuse_ino_t ino, struct stat *attr, int to_set, struct fuse_file_info *fi) {
@@ -213,10 +297,24 @@ static void nanofs_rename(fuse_req_t req,
 }
 
 static void nanofs_open(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi) {
-  (void)req;
-  (void)ino;
-  (void)fi;
-  XLOGF(INFO, "open ino: {}, fi: {}, fi->fh {}", ino, (uint64_t)fi, fi->fh);
+  // write-back模式下,只写标志打开的文件也会发送读请求;append标志位由内核处理,不需要
+  if ((fi->flags & O_ACCMODE) == O_WRONLY) {
+    fi->flags &= ~O_ACCMODE;
+    fi->flags |= O_RDWR;
+  }
+
+  if (fi->flags & O_APPEND) {
+    fi->flags &= ~O_APPEND;
+  }
+
+  XLOGF(INFO, "nanofs_open ino: {}, fi->fh {}, fi->flags: {}", ino, fi->fh, fi->flags);
+
+  auto res = fuseClient.open(ino, fi->flags);
+  FUSE_LOG_RETURN_ON_ERROR(req, res, errno, DBG, "nanofs_open error: {}:{}");
+
+  fi->fh = *res;
+
+  fuse_reply_open(req, fi);
 }
 
 static void nanofs_read(fuse_req_t req, fuse_ino_t ino, size_t size, off_t offset, struct fuse_file_info *fi) {
@@ -225,7 +323,7 @@ static void nanofs_read(fuse_req_t req, fuse_ino_t ino, size_t size, off_t offse
   (void)size;
   (void)offset;
   (void)fi;
-  XLOGF(INFO, "read ino: {}, size: {}, offset: {}", ino, size, offset);
+  XLOGF(INFO, "nanofs_read ino: {}, size: {}, offset: {}", ino, size, offset);
 }
 
 static void nanofs_write(fuse_req_t req,
@@ -250,10 +348,10 @@ static void nanofs_readlink(fuse_req_t req, fuse_ino_t ino) {
 }
 
 static void nanofs_unlink(fuse_req_t req, fuse_ino_t parent, const char *name) {
-  (void)req;
-  (void)parent;
-  (void)name;
-  XLOGF(INFO, "unlink parent: {}, name: {}", parent, name);
+  XLOGF(INFO, "nanofs_unlink parent: {}, name: {}", parent, name);
+  auto res = fuseClient.unlink(parent, name);
+  FUSE_LOG_RETURN_ON_ERROR(req, res, ENOENT, DBG, "nanofs_unlink error: {}:{}");
+  fuse_reply_err(req, 0);
 }
 
 static void nanofs_symlink(fuse_req_t req, const char *link, fuse_ino_t parent, const char *name) {
@@ -273,8 +371,6 @@ static void nanofs_link(fuse_req_t req, fuse_ino_t ino, fuse_ino_t newparent, co
 }
 
 static void nanofs_flush(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi) {
-  (void)req;
-  (void)ino;
   (void)fi;
   XLOGF(INFO, "flush ino: {}", ino);
   // No Lock Now, just return
@@ -282,12 +378,8 @@ static void nanofs_flush(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *
 }
 
 static void nanofs_release(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi) {
-  (void)req;
-  (void)ino;
-  (void)fi;
-  XLOGF(INFO, "release ino: {}", ino);
-  // TODO(ZMY): use ino
-  fuseClient.release(fi->fh);
+  XLOGF(INFO, "release ino: {}, fh: {}", ino, fi->fh);
+  fuseClient.release(ino, fi->fh);
   fuse_reply_err(req, 0);
 }
 
@@ -357,6 +449,29 @@ static void nanofs_getxattr(fuse_req_t req, fuse_ino_t ino, const char *name, si
   (void)name;
   (void)size;
   XLOGF(INFO, "getxattr ino: {}, name: {}, size: {}", ino, name, size);
+
+  std::span<char> value;
+  char *buf{nullptr};
+  if (UNLIKELY(size != 0)) {
+    buf = new char[size];
+    value = std::span<char>(buf, size);
+  }
+  auto res = fuseClient.getXattr(ino, name, value);
+  if (LIKELY(res == -1)) {
+    fuse_reply_err(req, errno);
+  }
+
+  if (LIKELY(size == 0 && res > 0)) {
+    fuse_reply_xattr(req, res);
+  }
+
+  if (UNLIKELY(size > 0 && res > 0)) {
+    fuse_reply_buf(req, buf, res);
+  }
+
+  if (UNLIKELY(buf != nullptr)) {
+    delete[] buf;
+  }
 }
 
 static void nanofs_listxattr(fuse_req_t req, fuse_ino_t ino, size_t size) {
@@ -383,18 +498,12 @@ static void nanofs_access(fuse_req_t req, fuse_ino_t ino, int mask) {
 }
 
 static void nanofs_create(fuse_req_t req, fuse_ino_t parent, const char *name, mode_t mode, struct fuse_file_info *fi) {
-  (void)req;
-  (void)parent;
-  (void)name;
-  (void)mode;
-  (void)fi;
   XLOGF(INFO,
-        "create parent: {}, name: {}, mode: {},mode_access: {:o},mode_type: {},flags: {}",
+        "nanofs_create parent: {}, name: {}, mode: {}, mode_access: {:o},flags: {}",
         parent,
         name,
         mode,
         mode & 07777,
-        S_ISREG(mode),
         fi->flags);
 
   auto res = fuseClient.create(parent, name, mode, fi->flags);
@@ -476,7 +585,30 @@ static void nanofs_write_buf(fuse_req_t req,
   (void)off;
   (void)fi;
 
-  XLOGF(INFO, "write_buf ino: {}, off: {}", ino, off);
+  XLOGF(INFO, "write_buf ino: {}, off: {}, fh: {}", ino, off, fi->fh);
+  size_t count{0};
+  auto memOff = bufv->off;
+  for (auto i = bufv->idx; i < bufv->count; i++) {
+    auto buf = bufv->buf[i];
+    // DFS不可能出现FD_SPLICE
+    assert(!(buf.flags & FUSE_BUF_IS_FD));
+    char *data = (char *)buf.mem + memOff;
+    size_t size = buf.size - memOff;
+    while (size) {
+      auto res = fuseClient.write(ino, fi->fh, off, {data, size});
+      if (UNLIKELY(res.hasError())) {
+        fuse_reply_err(req, errno);
+        return;
+      }
+      data += res.value();
+      off += res.value();
+      size -= res.value();
+      count += res.value();
+    }
+    memOff = 0;
+  }
+
+  fuse_reply_write(req, count);
 }
 
 static void nanofs_retrieve_reply(fuse_req_t req,
@@ -561,9 +693,7 @@ static void nanofs_lseek(fuse_req_t req, fuse_ino_t ino, off_t off, int whence, 
   (void)fi;
   XLOGF(INFO, "lseek ino: {}", ino);
 }
-}  // namespace nanofs::fuse
 
-namespace nanofs::fuse {
 const fuse_lowlevel_ops nanofs_ops = {
     .init = nanofs_init,
     .destroy = nanofs_destroy,

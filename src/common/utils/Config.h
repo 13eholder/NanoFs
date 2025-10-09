@@ -7,7 +7,7 @@ constexpr const char *kFuseStorePath = "/home/zmy/fuse-test/store";
 constexpr int kIdleThreads = 10;
 constexpr int kMaxThreads = 256;
 constexpr int kMaxReadBytes = 1024 * 1024;
-constexpr double kTimeout = 86400.0;
+constexpr double kTimeout = 2.0;
 constexpr const char *kLoggingLevel = "DBG";
 }  // namespace fuse
 namespace kv {

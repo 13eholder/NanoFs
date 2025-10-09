@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <folly/Utility.h>
 #include <memory>
@@ -16,12 +17,10 @@ class FileHandle {
   virtual ~FileHandle() = default;
 
   virtual uint64_t handle() = 0;
-  //   virtual void ref(uint64_t n) = 0;
-  //   virtual void unref(uint64_t n) = 0;
 
   virtual Result<Void> close() = 0;
-  virtual Result<Void> read(uint64_t offset, std::span<char> buf) = 0;
-  virtual Result<Void> write(uint64_t offset, std::span<const char> buf) = 0;
+  virtual Result<size_t> read(uint64_t offset, std::span<char> buf) = 0;
+  virtual Result<size_t> write(uint64_t offset, std::span<const char> buf) = 0;
   virtual Result<Void> flush() = 0;
   virtual void destroy() = 0;
 
@@ -39,10 +38,7 @@ class StorageEngine : public folly::NonCopyableNonMovable {
 
   static std::unique_ptr<StorageEngine> createStorageEngine();
 
-  virtual Result<FileHandlePtr> openFile(meta::Ino ino, std::string_view name, uint16_t mode, uint32_t flags = 0) = 0;
-
-  //   virtual Result<Void> dumpAllHandles() = 0;
-  //   virtual Result<Void> loadAllHandles() = 0;
+  virtual Result<FileHandlePtr> openFile(meta::Ino ino, std::string_view name, uint16_t mode, uint32_t flags) = 0;
 };
 
 }  // namespace nanofs::storage

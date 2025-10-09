@@ -10,6 +10,7 @@ std::string Attr::serialize(const Attr &attr) {
   buf.append((char *)&attr.mode, sizeof(attr.mode));
   buf.append((char *)&attr.link, sizeof(attr.link));
   buf.append((char *)&attr.size, sizeof(attr.size));
+  buf.append((char *)&attr.parentIno, sizeof(attr.parentIno));
   return buf;
 }
 
@@ -18,6 +19,8 @@ Attr Attr::deserialize(const std::string_view buf) {
   attr.mode = *reinterpret_cast<const uint16_t *>(buf.data());
   attr.link = *reinterpret_cast<const uint32_t *>(buf.data() + sizeof(attr.mode));
   attr.size = *reinterpret_cast<const uint64_t *>(buf.data() + sizeof(attr.mode) + sizeof(attr.link));
+  attr.parentIno =
+      *reinterpret_cast<const Ino *>(buf.data() + sizeof(attr.mode) + sizeof(attr.link) + sizeof(attr.size));
   return attr;
 }
 
@@ -40,11 +43,6 @@ void Entry::toStat(struct stat &stat) {
   stat.st_mode = attr.mode;
   stat.st_nlink = attr.link;
   stat.st_size = attr.size;
-  //   stat.st_rdev = 0;
-  //   stat.st_ino = ino;
-  //   stat.st_dev = 0;
-  //   stat.st_uid = getuid();
-  //   stat.st_gid = getgid();
 }
 
 }  // namespace nanofs::meta
