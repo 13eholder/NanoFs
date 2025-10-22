@@ -1,6 +1,6 @@
 #pragma once
 
-// I${Ino}${name} -> Attr{}
+// I${Ino} -> Attr{}
 // D${parentIno}${name} -> (Ino,Type) // for read dir
 
 #include <cstddef>
@@ -22,13 +22,12 @@ static constexpr char kInodePrefix = 'I';
 static constexpr char kDirEntryPrefix = 'D';
 static constexpr char kXattrPrefix = 'X';
 
-inline std::string makeInodeKey(uint64_t ino, std::string_view name) {
-  auto sz = 1 + sizeof(ino) + name.size();
+inline std::string makeInodeKey(uint64_t ino) {
+  auto sz = 1 + sizeof(ino);
   std::string buf;
   buf.reserve(sz);
   buf.append(1, kInodePrefix);
   buf.append((char *)&ino, sizeof(ino));
-  buf.append(name.data(), name.size());
 
   return buf;
 }
@@ -54,22 +53,31 @@ inline std::string makeXattrKey(uint64_t ino, std::string_view key) {
 
   return buf;
 }
+enum class Type : char { File = 1, Dir = 2 };
 
 struct Attr {
-  uint16_t mode;  // 只保留访问权限,文件类型转移到DirEntry
+  uint16_t mode;  // TODO(ZMY) 只保留访问权限,文件类型转移到DirEntry
   uint32_t link;
   uint64_t size;
+  int atime;
+  int mtime;
+  int ctime;
+  int atimeNsec;
+  int mtimeNsec;
+  int ctimeNsec;
 
   Ino parentIno;
 
+  static Attr defaultDirAttr();
+  static Attr defaultFileAttr();
+
   // 不直接使用sizeof(Attr),防止padding
-  static constexpr size_t kSerdeSize = sizeof(mode) + sizeof(link) + sizeof(size) + sizeof(parentIno);
+  static constexpr size_t kSerdeSize =
+      sizeof(mode) + sizeof(link) + sizeof(size) + sizeof(atime) * 3 + sizeof(atimeNsec) * 3 + sizeof(parentIno);
 
   static std::string serialize(const Attr &attr);
   static Attr deserialize(const std::string_view buf);
 };
-
-enum class Type : char { File = 1, Dir = 2 };
 
 struct DirEntry {
   Type type;
@@ -82,12 +90,10 @@ struct DirEntry {
   static DirEntry deserialize(const std::string_view buf);
 };
 
-struct Entry {
+struct Inode {
+  Type type;
   Ino ino;
   Attr attr;
-  std::string name;
-
-  void toStat(struct stat &stat);
 };
 
 }  // namespace nanofs::meta

@@ -2,6 +2,8 @@
 
 namespace nanofs::meta {
 
-std::unique_ptr<MetaEngine> MetaEngine::createMetaEngine() { return std::make_unique<LocalMetaEngine>(); }
+std::shared_ptr<MetaEngine> MetaEngine::createMetaEngine(std::shared_ptr<storage::StorageEngine> storage) {
+  return std::make_shared<LocalMetaEngine>(std::move(storage));
+}
 
 }  // namespace nanofs::meta

@@ -49,6 +49,12 @@ class NANOFS_NODISCARD Status {
     return *this;
   }
 
+  Status convert(status_code_t code) const {
+    Status status = Status(StatusCode::kOK);
+    status.data_ = construct(code, rep() ? std::make_unique<StatusRep>(*rep()) : nullptr);
+    return status;
+  }
+
   status_code_t code() const { return static_cast<status_code_t>(uintptr_t(data_.get()) >> kPtrBits); }
   std::string_view message() const { return rep() ? std::string_view{rep()->msg} : std::string_view{}; }
 
@@ -74,7 +80,7 @@ class NANOFS_NODISCARD Status {
   };
   using StatusPtr = std::unique_ptr<StatusRep, StatusRepDeleter>;
 
-  StatusPtr construct(status_code_t code, std::unique_ptr<StatusRep> data) {
+  static StatusPtr construct(status_code_t code, std::unique_ptr<StatusRep> data) {
     return StatusPtr(reinterpret_cast<StatusRep *>(uintptr_t(data.release()) | (uintptr_t(code) << kPtrBits)));
   }
   static StatusRep *extractPtr(StatusRep *rep) { return reinterpret_cast<StatusRep *>(uintptr_t(rep) & kPtrMask); }

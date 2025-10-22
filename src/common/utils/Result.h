@@ -8,6 +8,13 @@
 
 #define RETURN_ERROR(result) return nanofs::makeError(std::move(result.error()))
 
+#define RETURN_AND_CONVERT_ON_ERROR(result, code)             \
+  do {                                                        \
+    if (UNLIKELY(result.hasError())) {                        \
+      return nanofs::makeError(result.error().convert(code)); \
+    }                                                         \
+  } while (0)
+
 #define RETURN_ON_ERROR(result)         \
   do {                                  \
     auto &&_result = (result);          \

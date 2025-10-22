@@ -13,7 +13,8 @@ namespace nanofs::meta {
 
 class LocalMetaEngine : public MetaEngine {
  public:
-  LocalMetaEngine() {
+  LocalMetaEngine(std::shared_ptr<storage::StorageEngine> storage)
+      : storage_(std::move(storage)) {
     if (!std::filesystem::exists(nanofs::config::kv::kKvPath)) {
       std::filesystem::create_directory(nanofs::config::kv::kKvPath);
     }
@@ -22,19 +23,23 @@ class LocalMetaEngine : public MetaEngine {
   ~LocalMetaEngine() override { std::filesystem::remove_all(nanofs::config::kv::kKvPath); }
 
   Result<Void> init() override;
-  Result<Entry> lookUp(Ino parent, std::string_view name) override;
-  Result<Ino> lookUpIno(Ino parent, std::string_view name) override;
-  Result<Entry> lookUpEntry(Ino ino, std::string_view name) override;
+  Result<Inode> lookUp(Ino parent, std::string_view name) override;
 
-  Result<Entry> mkNod(Ino parent, std::string_view name, Type type, uint16_t mode) override;
+  Result<Inode> create(Ino parent, std::string_view name, uint16_t mode) override;
+
   Result<Void> unlink(Ino parent, std::string_view name) override;
 
-  ssize_t getXattr(Ino ino, std::string_view key, std::span<char> value) override;
-  Result<Attr> getAttr(Ino ino, std::string_view name) override;
+  Result<Attr> getAttr(Ino ino) override;
+
+  Result<Void> sync(Ino ino,
+                    std::optional<uint64_t> mtime,
+                    std::optional<uint64_t> atime,
+                    std::optional<uint64_t> size) override;
 
  private:
   std::unique_ptr<kv::KVStore> db_;
   std::atomic<Ino> nextIno_{2};
+  std::shared_ptr<storage::StorageEngine> storage_;
 };
 
 }  // namespace nanofs::meta

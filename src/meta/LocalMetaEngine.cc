@@ -1,13 +1,15 @@
 #include "meta/LocalMetaEngine.h"
 
-#include <cerrno>
+#include <cassert>
 #include <cstring>
 #include <folly/Likely.h>
-#include <string>
 #include <string_view>
 #include <sys/stat.h>
 
+#include "common/utils/Clock.h"
+#include "common/utils/Config.h"
 #include "common/utils/Result.h"
+#include "common/utils/StatusCode.h"
 #include "meta/Layout.h"
 
 namespace nanofs::meta {
@@ -16,121 +18,115 @@ Result<Void> LocalMetaEngine::init() {
   if (db_ = kv::KVStore::create(); !db_) {
     return makeError(StatusCode::kKVStoreOpenFailed, "KVStore open failed");
   }
+  struct stat st;
+  if (::stat(config::fuse::kFuseMountPoint, &st) == -1) {
+    return makeError(StatusCode::kPosixStatFailed, "Stat MountPoint failed");
+  }
+
   auto batch = db_->createBatchOps();
-  Attr rootAttr{.mode = S_IFDIR | 0755, .link = 1 /*TODO:Support . */, .size = 4096, .parentIno = kRootParentIno};
-  DirEntry rootEntry{.type = Type::Dir, .ino = kRootIno};
-  batch->put(makeInodeKey(kRootIno, kRootName), Attr::serialize(rootAttr));
+  //   auto rootAttr = Attr::withParentIno(Type::Dir, kRootParentIno);
+  auto rootAttr = Attr::defaultDirAttr();
+  rootAttr.parentIno = kRootParentIno;
+
+  DirEntry rootEntry{Type::Dir, kRootIno};
+  batch->put(makeInodeKey(kRootIno), Attr::serialize(rootAttr));
   batch->put(makeDirEntryKey(kRootParentIno, kRootName), DirEntry::serialize(rootEntry));
   RETURN_ON_ERROR(batch->commit());
 
   return Void{};
 }
 
-Result<Entry> LocalMetaEngine::lookUp(Ino parent, std::string_view name) {
+Result<Inode> LocalMetaEngine::lookUp(Ino parent, std::string_view name) {
   // dentry -> inode
   auto dKey = makeDirEntryKey(parent, name);
   auto dValue = db_->get(dKey);
-  RETURN_ON_ERROR(dValue);
+  RETURN_AND_CONVERT_ON_ERROR(dValue, MetaCode::kNotFound);
 
-  auto ino = DirEntry::deserialize(*dValue).ino;
+  auto de = DirEntry::deserialize(*dValue);
 
-  auto iKey = makeInodeKey(ino, name);
+  auto iKey = makeInodeKey(de.ino);
   auto iValue = db_->get(iKey);
-  RETURN_ON_ERROR(iValue);
+  RETURN_AND_CONVERT_ON_ERROR(iValue, MetaCode::kNotFound);
 
-  Entry entry{};
-  entry.ino = ino;
-  entry.attr = Attr::deserialize(*iValue);
-  entry.name = name;
-  return entry;
+  return Inode{de.type, de.ino, Attr::deserialize(*iValue)};
 }
 
-Result<Ino> LocalMetaEngine::lookUpIno(Ino parent, std::string_view name) {
-  auto dKey = makeDirEntryKey(parent, name);
-  auto dValue = db_->get(dKey);
-  RETURN_ON_ERROR(dValue);
-
-  return DirEntry::deserialize(*dValue).ino;
-}
-
-Result<Entry> LocalMetaEngine::lookUpEntry(Ino ino, std::string_view name) {
-  auto iKey = makeInodeKey(ino, name);
-  auto iValue = db_->get(iKey);
-  RETURN_ON_ERROR(iValue);
-
-  Entry entry{};
-  entry.ino = ino;
-  entry.attr = Attr::deserialize(*iValue);
-  entry.name = name;
-  return entry;
-}
-
-Result<Entry> LocalMetaEngine::mkNod(Ino parent, std::string_view name, Type type, uint16_t mode) {
-  Attr attr{};
-  attr.mode = mode;
+Result<Inode> LocalMetaEngine::create(Ino parent, std::string_view name, uint16_t mode) {
+  Attr attr = Attr::defaultFileAttr();
   attr.parentIno = parent;
-  if (type == Type::Dir) {
-    attr.link = 1;
-    attr.size = 4096;
-  } else if (type == Type::File) {
-    attr.link = 1;
-    attr.size = 0;
-  }
+  attr.mode = mode;
 
   auto wb = db_->createBatchOps();
   auto ino = nextIno_.fetch_add(1);
 
-  auto iKey = makeInodeKey(ino, name);
+  auto iKey = makeInodeKey(ino);
   auto iValue = Attr::serialize(attr);
   wb->put(iKey, iValue);
 
-  DirEntry dentry{type, ino};
+  DirEntry dentry{Type::File, ino};
   auto dKey = makeDirEntryKey(parent, name);
   auto dValue = DirEntry::serialize(dentry);
   wb->put(dKey, dValue);
 
   wb->commit();
-  return Entry{ino, attr, std::string{name}};
+  return Inode{Type::File, ino, attr};
 }
 
 Result<Void> LocalMetaEngine::unlink(Ino parent, std::string_view name) {
-  //   auto iKey = makeInodeKey(parent, name);
-  //   auto iValue = db_->get(iKey);
-  //   RETURN_ON_ERROR(iValue);
-  //   auto attr = Attr::deserialize(*iValue);
-  //   if (attr.link == 1) {
-  //     db_->remove(iKey);
-  //     return Void{};
-  //   }
-  //   attr.link -= 1;
-  //   db_->put(iKey, Attr::serialize(attr));
+  auto dKey = makeDirEntryKey(parent, name);
+  auto dValue = db_->get(dKey);
+  RETURN_AND_CONVERT_ON_ERROR(dValue, MetaCode::kNotFound);
+  auto de = DirEntry::deserialize(*dValue);
 
-  //   return Void{};
+  auto iKey = makeInodeKey(de.ino);
+  auto iValue = db_->get(iKey);
+  RETURN_AND_CONVERT_ON_ERROR(iValue, MetaCode::kNotFound);
+  auto attr = Attr::deserialize(*iValue);
 
-  // 延迟删除
-  (void)parent;
-  (void)name;
+  attr.link -= 1;
+  if (attr.link == 0) {
+    auto wb = db_->createBatchOps();
+    wb->remove(iKey);
+    wb->remove(dKey);
+    wb->commit();
+    storage_->remove(de.ino);
+    return Void{};
+  }
+
+  auto [cSec, cNSec] = nowSecAndNano();
+  attr.ctime = cSec;
+  attr.ctimeNsec = cNSec;
+  db_->put(iKey, Attr::serialize(attr));
   return Void{};
 }
 
-ssize_t LocalMetaEngine::getXattr(Ino ino, std::string_view key, std::span<char> value) {
-  auto xKey = makeXattrKey(ino, key);
-  auto xValue = db_->get(xKey);
-  if (LIKELY(xValue.hasError())) {
-    errno = ENODATA;
-    return -1;
-  }
-  if (UNLIKELY(value.size() != 0)) {
-    memcpy(value.data(), xValue->data(), xValue->size());
-  }
-  return xValue->size();
+Result<Attr> LocalMetaEngine::getAttr(Ino ino) {
+  auto iKey = makeInodeKey(ino);
+  auto iValue = db_->get(iKey);
+  RETURN_AND_CONVERT_ON_ERROR(iValue, MetaCode::kNotFound);
+  return Attr::deserialize(*iValue);
 }
 
-Result<Attr> LocalMetaEngine::getAttr(Ino ino, std::string_view name) {
-  auto iKey = makeInodeKey(ino, name);
+Result<Void> LocalMetaEngine::sync(Ino ino,
+                                   std::optional<uint64_t> mtime,
+                                   std::optional<uint64_t> atime,
+                                   std::optional<uint64_t> size) {
+  auto iKey = makeInodeKey(ino);
   auto iValue = db_->get(iKey);
-  RETURN_ON_ERROR(iValue);
-  return Attr::deserialize(*iValue);
+  RETURN_AND_CONVERT_ON_ERROR(iValue, MetaCode::kNotFound);
+
+  auto attr = Attr::deserialize(*iValue);
+  if (mtime) {
+    attr.mtime = *mtime;
+  }
+  if (atime) {
+    attr.atime = *atime;
+  }
+  if (size) {
+    attr.size = *size;
+  }
+
+  return db_->put(iKey, Attr::serialize(attr));
 }
 
 }  // namespace nanofs::meta
