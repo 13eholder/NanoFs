@@ -25,6 +25,7 @@
 #include "common/utils/StatusCode.h"
 #include "meta/Layout.h"
 #include "meta/MetaEngine.h"
+#include "storage/FileEngine.h"
 #include "storage/StorageEngine.h"
 
 namespace nanofs {
@@ -131,7 +132,7 @@ void fillStat(struct stat &st, meta::Inode &inode) {
   st.st_blksize = 4096;
 }
 
-std::shared_ptr<RcInode> inodeOf(meta::Ino ino) {
+std::shared_ptr<RcInode> inodeOf(meta::InodeId ino) {
   auto guard = fuseClient.inodes.lock();
   if (guard->contains(ino)) {
     return guard->at(ino);
@@ -139,7 +140,7 @@ std::shared_ptr<RcInode> inodeOf(meta::Ino ino) {
   return nullptr;
 }
 
-std::shared_ptr<RcInode> inodeOf(meta::Ino ino, fuse_file_info *fi) {
+std::shared_ptr<RcInode> inodeOf(meta::InodeId ino, fuse_file_info *fi) {
   if (fi && fi->fh) {
     return reinterpret_cast<FileHandle *>(fi->fh)->inode;
   }
@@ -160,10 +161,10 @@ void addEntry(meta::Inode inode, fuse_entry_param *e) {
   guard->emplace(inode.ino, std::make_shared<RcInode>(std::move(inode), 1));
 }
 
-void removeEntry(meta::Ino ino, int n) {
+bool removeEntry(meta::InodeId ino, int n) {
   auto inode = inodeOf(ino);
   if (!inode) {
-    return;
+    return false;
   }
 
   auto guard = fuseClient.inodes.lock();
@@ -174,7 +175,9 @@ void removeEntry(meta::Ino ino, int n) {
   }
   if (inode->ref == 0) {
     guard->erase(ino);
+    return true;
   }
+  return false;
 }
 
 }  // namespace
@@ -231,7 +234,8 @@ static void nanofs_lookup(fuse_req_t req, fuse_ino_t parent, const char *name) {
 
 static void nanofs_forget(fuse_req_t req, fuse_ino_t ino, uint64_t nlookup) {
   XLOGF(DBG, "nanofs_forget ino: {}, nlookup: {}", ino, nlookup);
-  removeEntry(ino, nlookup);
+  if (removeEntry(ino, nlookup)) {
+  }
   fuse_reply_none(req);
 }
 
@@ -326,14 +330,7 @@ static void nanofs_open(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *f
 
   XLOGF(DBG, "nanofs_open ino: {}, fi->fh {}, fi->flags: {}", ino, fi->fh, fi->flags);
 
-  auto res = fuseClient.storageCli->open(ino, fi->flags);
-  if (res.hasError()) {
-    handleError(req, res.error());
-    return;
-  }
-
   auto inode = inodeOf(ino, fi);
-  assert(inode);
   fi->fh = reinterpret_cast<uintptr_t>(new FileHandle{std::move(inode)});
   fuse_reply_open(req, fi);
 }
@@ -345,7 +342,12 @@ static void nanofs_read(fuse_req_t req, fuse_ino_t ino, size_t size, off_t offse
   char *buf = new char[size];
   SCOPE_EXIT { delete[] buf; };
 
-  auto res = fuseClient.storageCli->read(ino, offset, {buf, size});
+  uint64_t index = offset / storage::kBlockSize;
+  offset %= storage::kBlockSize;
+  meta::ChunkId chunk{ino, index};
+
+  auto res = fuseClient.storageCli->read(chunk, offset, {buf, size});
+
   if (res.hasError()) {
     handleError(req, res.error());
     return;
@@ -405,7 +407,7 @@ static void nanofs_flush(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *
   (void)fi;
   XLOGF(DBG, "flush ino: {}", ino);
   // 确保数据落盘并更新元数据
-  if (auto res = fuseClient.storageCli->flush(ino); res.hasError()) {
+  if (auto res = fuseClient.storageCli->flush(meta::ChunkId{ino, 0}); res.hasError()) {
     handleError(req, res.error());
     return;
   }
@@ -427,7 +429,6 @@ static void nanofs_flush(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *
 static void nanofs_release(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi) {
   XLOGF(DBG, "release ino: {}, fh: {}", ino, fi->fh);
 
-  fuseClient.storageCli->close(ino);
   delete reinterpret_cast<FileHandle *>(fi->fh);
   fuse_reply_err(req, 0);
 }
@@ -558,12 +559,6 @@ static void nanofs_create(fuse_req_t req, fuse_ino_t parent, const char *name, m
     return;
   }
 
-  auto resOpen = fuseClient.storageCli->open(res->ino, fi->flags);
-  if (resOpen.hasError()) {
-    handleError(req, resOpen.error());
-    return;
-  }
-
   fuse_entry_param e{};
   initEntry(&e);
   addEntry(res.value(), &e);
@@ -644,7 +639,10 @@ static void nanofs_write_buf(fuse_req_t req,
     char *data = (char *)buf.mem + memOff;
     size_t size = buf.size - memOff;
     while (size) {
-      auto res = fuseClient.storageCli->write(ino, off, {data, size});
+      uint64_t offset = off / storage::kBlockSize;
+      off %= storage::kBlockSize;
+      meta::ChunkId chunk{ino, offset};
+      auto res = fuseClient.storageCli->write(chunk, off, {data, size});
       data += res.value();
       off += res.value();
       size -= res.value();

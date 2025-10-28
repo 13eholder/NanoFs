@@ -6,16 +6,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <folly/hash/Hash.h>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
 
 namespace nanofs::meta {
 
-using Ino = uint64_t;
+using InodeId = uint64_t;
 
-static constexpr Ino kRootParentIno = 0;
-static constexpr Ino kRootIno = 1;
+static constexpr InodeId kRootParentIno = 0;
+static constexpr InodeId kRootIno = 1;
 static constexpr const char *kRootName = "root";
 
 static constexpr char kInodePrefix = 'I';
@@ -66,7 +67,7 @@ struct Attr {
   int mtimeNsec;
   int ctimeNsec;
 
-  Ino parentIno;
+  InodeId parentIno;
 
   static Attr defaultDirAttr();
   static Attr defaultFileAttr();
@@ -81,7 +82,7 @@ struct Attr {
 
 struct DirEntry {
   Type type;
-  Ino ino;
+  InodeId ino;
 
   static constexpr size_t kSerdeSize = sizeof(type) + sizeof(ino);
 
@@ -92,8 +93,24 @@ struct DirEntry {
 
 struct Inode {
   Type type;
-  Ino ino;
+  InodeId ino;
   Attr attr;
 };
 
+struct ChunkId {
+  InodeId inodeId;
+  uint64_t chunkId;
+
+  bool operator==(const ChunkId &rhs) const { return inodeId == rhs.inodeId && chunkId == rhs.chunkId; }
+};
+
 }  // namespace nanofs::meta
+
+namespace std {
+template <>
+struct hash<nanofs::meta::ChunkId> {
+  size_t operator()(const nanofs::meta::ChunkId &chunkId) const {
+    return folly::hash::hash_combine(chunkId.inodeId, chunkId.chunkId);
+  }
+};
+}  // namespace std

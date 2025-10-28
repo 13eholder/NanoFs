@@ -20,17 +20,17 @@ class MetaEngine : folly::NonCopyableNonMovable {
 
   virtual Result<Void> init() = 0;
 
-  virtual Result<Inode> lookUp(Ino parent, std::string_view name) = 0;
-  virtual Result<Inode> create(Ino parent, std::string_view name, uint16_t mode) = 0;
+  virtual Result<Inode> lookUp(InodeId parent, std::string_view name) = 0;
+  virtual Result<Inode> create(InodeId parent, std::string_view name, uint16_t mode) = 0;
 
-  virtual Result<Attr> getAttr(Ino ino) = 0;
+  virtual Result<Attr> getAttr(InodeId ino) = 0;
 
-  virtual Result<Void> sync(Ino ino,
+  virtual Result<Void> sync(InodeId ino,
                             std::optional<uint64_t> mtime,
                             std::optional<uint64_t> atime,
                             std::optional<uint64_t> size) = 0;
 
-  virtual Result<Void> unlink(Ino parent, std::string_view name) = 0;
+  virtual Result<Void> unlink(InodeId parent, std::string_view name) = 0;
 };
 
 }  // namespace nanofs::meta

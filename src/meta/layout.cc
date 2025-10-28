@@ -53,7 +53,7 @@ Attr Attr::deserialize(const std::string_view buf) {
   attr.ctimeNsec = *reinterpret_cast<const int32_t *>(data);
   data += sizeof(attr.ctimeNsec);
 
-  attr.parentIno = *reinterpret_cast<const Ino *>(data);
+  attr.parentIno = *reinterpret_cast<const InodeId *>(data);
 
   return attr;
 }
@@ -97,7 +97,7 @@ DirEntry DirEntry::deserialize(const std::string_view buf) {
   entry.type = *reinterpret_cast<const Type *>(buf.data());
   data += sizeof(entry.type);
 
-  entry.ino = *reinterpret_cast<const Ino *>(data);
+  entry.ino = *reinterpret_cast<const InodeId *>(data);
   return entry;
 }
 

@@ -36,7 +36,7 @@ Result<Void> LocalMetaEngine::init() {
   return Void{};
 }
 
-Result<Inode> LocalMetaEngine::lookUp(Ino parent, std::string_view name) {
+Result<Inode> LocalMetaEngine::lookUp(InodeId parent, std::string_view name) {
   // dentry -> inode
   auto dKey = makeDirEntryKey(parent, name);
   auto dValue = db_->get(dKey);
@@ -51,7 +51,7 @@ Result<Inode> LocalMetaEngine::lookUp(Ino parent, std::string_view name) {
   return Inode{de.type, de.ino, Attr::deserialize(*iValue)};
 }
 
-Result<Inode> LocalMetaEngine::create(Ino parent, std::string_view name, uint16_t mode) {
+Result<Inode> LocalMetaEngine::create(InodeId parent, std::string_view name, uint16_t mode) {
   Attr attr = Attr::defaultFileAttr();
   attr.parentIno = parent;
   attr.mode = mode;
@@ -72,7 +72,7 @@ Result<Inode> LocalMetaEngine::create(Ino parent, std::string_view name, uint16_
   return Inode{Type::File, ino, attr};
 }
 
-Result<Void> LocalMetaEngine::unlink(Ino parent, std::string_view name) {
+Result<Void> LocalMetaEngine::unlink(InodeId parent, std::string_view name) {
   auto dKey = makeDirEntryKey(parent, name);
   auto dValue = db_->get(dKey);
   RETURN_AND_CONVERT_ON_ERROR(dValue, MetaCode::kNotFound);
@@ -89,7 +89,7 @@ Result<Void> LocalMetaEngine::unlink(Ino parent, std::string_view name) {
     wb->remove(iKey);
     wb->remove(dKey);
     wb->commit();
-    storage_->remove(de.ino);
+    // storage_->remove(de.ino);
     return Void{};
   }
 
@@ -100,14 +100,14 @@ Result<Void> LocalMetaEngine::unlink(Ino parent, std::string_view name) {
   return Void{};
 }
 
-Result<Attr> LocalMetaEngine::getAttr(Ino ino) {
+Result<Attr> LocalMetaEngine::getAttr(InodeId ino) {
   auto iKey = makeInodeKey(ino);
   auto iValue = db_->get(iKey);
   RETURN_AND_CONVERT_ON_ERROR(iValue, MetaCode::kNotFound);
   return Attr::deserialize(*iValue);
 }
 
-Result<Void> LocalMetaEngine::sync(Ino ino,
+Result<Void> LocalMetaEngine::sync(InodeId ino,
                                    std::optional<uint64_t> mtime,
                                    std::optional<uint64_t> atime,
                                    std::optional<uint64_t> size) {
