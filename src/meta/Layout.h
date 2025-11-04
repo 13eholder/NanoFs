@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <folly/hash/Hash.h>
+#include <folly/logging/xlog.h>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
@@ -39,7 +40,7 @@ inline std::string makeDirEntryKey(uint64_t parentIno, std::string_view name) {
   buf.reserve(sz);
   buf.append(1, kDirEntryPrefix);
   buf.append((char *)&parentIno, sizeof(parentIno));
-  buf.append(name.data(), name.size());
+  buf.append(name);
 
   return buf;
 }
@@ -50,7 +51,7 @@ inline std::string makeXattrKey(uint64_t ino, std::string_view key) {
   buf.reserve(sz);
   buf.append(1, kXattrPrefix);
   buf.append((char *)&ino, sizeof(ino));
-  buf.append(key.data(), key.size());
+  buf.append(key);
 
   return buf;
 }
@@ -83,6 +84,12 @@ struct Attr {
 struct DirEntry {
   Type type;
   InodeId ino;
+  std::string name;
+
+  DirEntry() = default;
+  DirEntry(Type type, InodeId ino)
+      : type(type),
+        ino(ino) {}
 
   static constexpr size_t kSerdeSize = sizeof(type) + sizeof(ino);
 

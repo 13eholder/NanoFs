@@ -1,6 +1,6 @@
 #include "meta/Layout.h"
 
-#include <unistd.h>
+#include <sys/stat.h>
 
 #include "common/utils/Clock.h"
 
@@ -61,7 +61,7 @@ Attr Attr::deserialize(const std::string_view buf) {
 Attr Attr::defaultDirAttr() {
   Attr attr{};
   attr.mode = S_IFDIR | 0755;
-  attr.link = 1;
+  attr.link = 1;  // TODO(ZMY): 支持 . 和 ..
   attr.size = 4096;
 
   auto [sec, nano] = nowSecAndNano();
@@ -70,6 +70,7 @@ Attr Attr::defaultDirAttr() {
 
   return attr;
 }
+
 Attr Attr::defaultFileAttr() {
   Attr attr{};
   attr.mode = S_IFREG | 0644;

@@ -87,7 +87,7 @@ Result<Void> LevelDBStore::LevelDBIterator::status() const {
 bool LevelDBStore::LevelDBIterator::valid() const { return iter_->Valid(); }
 std::string_view LevelDBStore::LevelDBIterator::key() const { return view(iter_->key()); }
 std::string_view LevelDBStore::LevelDBIterator::value() const { return view(iter_->value()); }
-void LevelDBStore::LevelDBIterator::destroy() {}
+void LevelDBStore::LevelDBIterator::destroy() { delete this; }
 
 KVStore::IteratorPtr LevelDBStore::createIterator() {
   return IteratorPtr{new LevelDBIterator(std::unique_ptr<leveldb::Iterator>(db_->NewIterator(leveldb::ReadOptions())))};

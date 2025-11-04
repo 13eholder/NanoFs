@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #include "common/utils/Result.h"
 #include "meta/Layout.h"
@@ -22,8 +23,12 @@ class MetaEngine : folly::NonCopyableNonMovable {
 
   virtual Result<Inode> lookUp(InodeId parent, std::string_view name) = 0;
   virtual Result<Inode> create(InodeId parent, std::string_view name, uint16_t mode) = 0;
+  virtual Result<Inode> mkdir(InodeId parent, std::string_view name, uint16_t mode) = 0;
 
   virtual Result<Attr> getAttr(InodeId ino) = 0;
+  virtual Result<std::vector<Attr>> batchGetAttrs(const std::vector<InodeId> &inos) = 0;
+
+  virtual Result<std::vector<DirEntry>> list(InodeId dirIno) = 0;
 
   virtual Result<Void> sync(InodeId ino,
                             std::optional<uint64_t> mtime,

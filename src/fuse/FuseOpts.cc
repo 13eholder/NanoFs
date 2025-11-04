@@ -1,3 +1,4 @@
+#include <atomic>
 #include <cassert>
 #include <cerrno>
 #include <cstddef>
@@ -14,12 +15,13 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <sys/types.h>
 #include <utility>
+#include <vector>
 
 #include "common/utils/Clock.h"
 #include "common/utils/Config.h"
-#include "common/utils/Define.h"
 #include "common/utils/Result.h"
 #include "common/utils/Status.h"
 #include "common/utils/StatusCode.h"
@@ -30,15 +32,6 @@
 
 namespace nanofs {
 namespace {
-
-NANOFS_UNUSED Result<meta::Type> mode2type(uint16_t mode) {
-  if (S_ISDIR(mode)) {
-    return meta::Type::Dir;
-  } else if (S_ISREG(mode)) {
-    return meta::Type::File;
-  }
-  return makeError(StatusCode::kUnknown, fmt::format("unsupported mode: {}", mode));
-}
 
 struct RcInode {
   struct DynamicAttr {
@@ -61,6 +54,10 @@ struct RcInode {
 
 struct FileHandle {
   std::shared_ptr<RcInode> inode;
+};
+
+struct DirHandle {
+  uint64_t dirId;
 };
 
 struct FuseClient {
@@ -92,6 +89,8 @@ struct FuseClient {
   // forget 时减少引用计数
   // 引用计数为0时移除
   folly::Synchronized<std::unordered_map<fuse_ino_t, std::shared_ptr<RcInode>>, std::mutex> inodes;
+
+  std::atomic_uint64_t nextDirIno = 1;
 };
 
 FuseClient fuseClient;
@@ -264,7 +263,7 @@ static void nanofs_getattr(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info
     }
   }
 
-  struct stat st {};
+  struct stat st{};
   fillStat(st, inode);
   fuse_reply_attr(req, &st, config::fuse::kAttrTimeout);
 }
@@ -288,11 +287,18 @@ static void nanofs_mknod(fuse_req_t req, fuse_ino_t parent, const char *name, mo
 }
 
 static void nanofs_mkdir(fuse_req_t req, fuse_ino_t parent, const char *name, mode_t mode) {
-  (void)req;
-  (void)parent;
-  (void)name;
-  (void)mode;
-  XLOGF(INFO, "mkdir parent: {}, name: {}, mode: {}", parent, name, mode);
+  XLOGF(DBG, "mkdir parent: {}, name: {}, mode: {}", parent, name, mode);
+
+  auto res = fuseClient.metaCli->mkdir(parent, name, mode);
+  if (res.hasError()) {
+    handleError(req, res.error());
+    return;
+  }
+
+  fuse_entry_param e{};
+  initEntry(&e);
+  addEntry(res.value(), &e);
+  fuse_reply_entry(req, &e);
 }
 
 static void nanofs_rmdir(fuse_req_t req, fuse_ino_t parent, const char *name) {
@@ -300,6 +306,7 @@ static void nanofs_rmdir(fuse_req_t req, fuse_ino_t parent, const char *name) {
   (void)parent;
   (void)name;
   XLOGF(INFO, "rmdir parent: {}, name: {}", parent, name);
+  fuse_reply_err(req, 0);
 }
 
 static void nanofs_rename(fuse_req_t req,
@@ -368,7 +375,33 @@ static void nanofs_write(fuse_req_t req,
   (void)size;
   (void)offset;
   (void)fi;
-  XLOGF(INFO, "write ino: {}, size: {}, offset: {}", ino, size, offset);
+  XLOGF(DBG, "write ino: {}, size: {}, offset: {}", ino, size, offset);
+
+  uint64_t index = offset / storage::kBlockSize;
+  offset %= storage::kBlockSize;
+  meta::ChunkId chunk{ino, index};
+
+  auto res = fuseClient.storageCli->write(chunk, offset, {buf, size});
+
+  if (res.hasError()) {
+    handleError(req, res.error());
+    return;
+  }
+
+  auto count = (uint64_t)*res;
+
+  {
+    auto fh = (FileHandle *)fi->fh;
+    auto lengthHint = offset + count;
+    auto guard = fh->inode->dynAttr.wlock();
+    if (lengthHint > fh->inode->ino.attr.size && (!guard->length || lengthHint > *guard->length)) {
+      guard->length = lengthHint;
+    }
+    auto [sec, _] = nowSecAndNano();
+    guard->mtime = sec;
+  }
+
+  fuse_reply_write(req, count);
 }
 
 static void nanofs_readlink(fuse_req_t req, fuse_ino_t ino) {
@@ -442,34 +475,20 @@ static void nanofs_fsync(fuse_req_t req, fuse_ino_t ino, int datasync, struct fu
 }
 
 static void nanofs_opendir(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi) {
-  (void)req;
-  (void)ino;
-  (void)fi;
-  XLOGF(INFO, "opendir ino: {}", ino);
-}
+  XLOGF(DBG, "opendir ino: {}", ino);
 
-static void nanofs_readdir(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, struct fuse_file_info *fi) {
-  (void)req;
-  (void)ino;
-  (void)size;
-  (void)off;
-  (void)fi;
-  XLOGF(INFO, "readdir ino: {}, size: {}, off: {}", ino, size, off);
+  auto did = fuseClient.nextDirIno.fetch_add(1);
+  fi->fh = (uintptr_t)new DirHandle{did};
+
+  fuse_reply_open(req, fi);
 }
 
 static void nanofs_releasedir(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi) {
-  (void)req;
-  (void)ino;
-  (void)fi;
-  XLOGF(INFO, "releasedir ino: {}", ino);
-}
+  XLOGF(DBG, "releasedir ino: {}", ino);
 
-static void nanofs_fsyncdir(fuse_req_t req, fuse_ino_t ino, int datasync, struct fuse_file_info *fi) {
-  (void)req;
-  (void)ino;
-  (void)datasync;
-  (void)fi;
-  XLOGF(INFO, "fsyncdir ino: {}, datasync: {}", ino, datasync);
+  delete (DirHandle *)fi->fh;
+
+  fuse_reply_err(req, 0);
 }
 
 static void nanofs_statfs(fuse_req_t req, fuse_ino_t ino) {
@@ -477,66 +496,6 @@ static void nanofs_statfs(fuse_req_t req, fuse_ino_t ino) {
   (void)ino;
   XLOGF(INFO, "statfs ino: {}", ino);
 }
-
-// static void nanofs_setxattr(fuse_req_t req,
-//                             fuse_ino_t ino,
-//                             const char *name,
-//                             const char *value,
-//                             size_t size,
-//                             int flags) {
-//   (void)req;
-//   (void)ino;
-//   (void)name;
-//   (void)value;
-//   (void)size;
-//   (void)flags;
-//   XLOGF(INFO, "setxattr ino: {}, name: {}", ino, name);
-// }
-
-// static void nanofs_getxattr(fuse_req_t req, fuse_ino_t ino, const char *name, size_t size) {
-//   (void)req;
-//   (void)ino;
-//   (void)name;
-//   (void)size;
-//   XLOGF(INFO, "getxattr ino: {}, name: {}, size: {}", ino, name, size);
-
-//   std::span<char> value;
-//   char *buf{nullptr};
-//   if (UNLIKELY(size != 0)) {
-//     buf = new char[size];
-//     value = std::span<char>(buf, size);
-//   }
-//   auto res = fuseClient.getXattr(ino, name, value);
-//   if (LIKELY(res == -1)) {
-//     fuse_reply_err(req, errno);
-//   }
-
-//   if (LIKELY(size == 0 && res > 0)) {
-//     fuse_reply_xattr(req, res);
-//   }
-
-//   if (UNLIKELY(size > 0 && res > 0)) {
-//     fuse_reply_buf(req, buf, res);
-//   }
-
-//   if (UNLIKELY(buf != nullptr)) {
-//     delete[] buf;
-//   }
-// }
-
-// static void nanofs_listxattr(fuse_req_t req, fuse_ino_t ino, size_t size) {
-//   (void)req;
-//   (void)ino;
-//   (void)size;
-//   XLOGF(INFO, "listxattr ino: {}", ino);
-// }
-
-// static void nanofs_removexattr(fuse_req_t req, fuse_ino_t ino, const char *name) {
-//   (void)req;
-//   (void)ino;
-//   (void)name;
-//   XLOGF(INFO, "removexattr ino: {}, name: {}", ino, name);
-// }
 
 static void nanofs_access(fuse_req_t req, fuse_ino_t ino, int mask) {
   XLOGF(DBG, "access ino: {}, mask: {}", ino, mask);
@@ -569,31 +528,6 @@ static void nanofs_create(fuse_req_t req, fuse_ino_t parent, const char *name, m
   fuse_reply_create(req, &e, fi);
 }
 
-static void nanofs_getlk(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi, struct flock *lock) {
-  (void)req;
-  (void)ino;
-  (void)fi;
-  (void)lock;
-  XLOGF(INFO, "getlk ino: {}", ino);
-}
-
-static void nanofs_setlk(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi, struct flock *lock, int sleep) {
-  (void)req;
-  (void)ino;
-  (void)fi;
-  (void)lock;
-  (void)sleep;
-  XLOGF(INFO, "setlk ino: {}", ino);
-}
-
-static void nanofs_bmap(fuse_req_t req, fuse_ino_t ino, size_t blocksize, uint64_t idx) {
-  (void)req;
-  (void)ino;
-  (void)blocksize;
-  (void)idx;
-  XLOGF(INFO, "bmap ino: {}", ino);
-}
-
 static void nanofs_ioctl(fuse_req_t req,
                          fuse_ino_t ino,
                          unsigned int cmd,
@@ -615,141 +549,106 @@ static void nanofs_ioctl(fuse_req_t req,
   XLOGF(INFO, "ioctl ino: {}", ino);
 }
 
-// static void nanofs_poll(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi, struct fuse_pollhandle *ph) {
-//   (void)req;
-//   (void)ino;
-//   (void)fi;
-//   (void)ph;
-//   XLOGF(INFO, "poll ino: {}", ino);
+// static void nanofs_write_buf(fuse_req_t req,
+//                              fuse_ino_t ino,
+//                              struct fuse_bufvec *bufv,
+//                              off_t off,
+//                              struct fuse_file_info *fi) {
+//   XLOGF(DBG, "write_buf ino: {}, off: {}, fh: {}", ino, off, fi->fh);
+
+//   size_t count{0};
+//   auto memOff = bufv->off;
+//   for (auto i = bufv->idx; i < bufv->count; i++) {
+//     auto buf = bufv->buf[i];
+//     // DFS不可能出现FD_SPLICE
+//     assert(!(buf.flags & FUSE_BUF_IS_FD));
+//     char *data = (char *)buf.mem + memOff;
+//     size_t size = buf.size - memOff;
+//     while (size) {
+//       uint64_t offset = off / storage::kBlockSize;
+//       off %= storage::kBlockSize;
+//       meta::ChunkId chunk{ino, offset};
+//       auto res = fuseClient.storageCli->write(chunk, off, {data, size});
+//       data += res.value();
+//       off += res.value();
+//       size -= res.value();
+//       count += res.value();
+//     }
+//     memOff = 0;
+//   }
+
+//   {
+//     auto fh = (FileHandle *)fi->fh;
+//     auto lengthHint = off + count;
+//     auto guard = fh->inode->dynAttr.wlock();
+//     if (lengthHint > fh->inode->ino.attr.size && (!guard->length || lengthHint > *guard->length)) {
+//       guard->length = lengthHint;
+//     }
+//     auto [sec, _] = nowSecAndNano();
+//     guard->mtime = sec;
+//   }
+
+//   fuse_reply_write(req, count);
 // }
-
-static void nanofs_write_buf(fuse_req_t req,
-                             fuse_ino_t ino,
-                             struct fuse_bufvec *bufv,
-                             off_t off,
-                             struct fuse_file_info *fi) {
-  XLOGF(DBG, "write_buf ino: {}, off: {}, fh: {}", ino, off, fi->fh);
-
-  size_t count{0};
-  auto memOff = bufv->off;
-  for (auto i = bufv->idx; i < bufv->count; i++) {
-    auto buf = bufv->buf[i];
-    // DFS不可能出现FD_SPLICE
-    assert(!(buf.flags & FUSE_BUF_IS_FD));
-    char *data = (char *)buf.mem + memOff;
-    size_t size = buf.size - memOff;
-    while (size) {
-      uint64_t offset = off / storage::kBlockSize;
-      off %= storage::kBlockSize;
-      meta::ChunkId chunk{ino, offset};
-      auto res = fuseClient.storageCli->write(chunk, off, {data, size});
-      data += res.value();
-      off += res.value();
-      size -= res.value();
-      count += res.value();
-    }
-    memOff = 0;
-  }
-
-  {
-    auto fh = (FileHandle *)fi->fh;
-    auto lengthHint = off + count;
-    auto guard = fh->inode->dynAttr.wlock();
-    if (lengthHint > fh->inode->ino.attr.size && (!guard->length || lengthHint > *guard->length)) {
-      guard->length = lengthHint;
-    }
-    auto [sec, _] = nowSecAndNano();
-    guard->mtime = sec;
-  }
-
-  fuse_reply_write(req, count);
-}
-
-static void nanofs_retrieve_reply(fuse_req_t req,
-                                  void *cookie,
-                                  fuse_ino_t ino,
-                                  off_t offset,
-                                  struct fuse_bufvec *bufv) {
-  (void)req;
-  (void)cookie;
-  (void)ino;
-  (void)offset;
-  (void)bufv;
-  XLOGF(INFO, "retrieve_reply ino: {}", ino);
-}
-
-static void nanofs_forget_multi(fuse_req_t req, size_t count, struct fuse_forget_data *forgets) {
-  (void)req;
-  (void)count;
-  (void)forgets;
-  XLOGF(INFO, "forget_multi , forgets: ino {}, nlookup {}", forgets->ino, forgets->nlookup);
-  fuse_reply_none(req);
-}
-
-static void nanofs_flock(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi, int op) {
-  (void)req;
-  (void)ino;
-  (void)fi;
-  (void)op;
-  XLOGF(INFO, "flock ino: {}", ino);
-}
-
-static void nanofs_fallocate(fuse_req_t req,
-                             fuse_ino_t ino,
-                             int mode,
-                             off_t offset,
-                             off_t length,
-                             struct fuse_file_info *fi) {
-  (void)req;
-  (void)ino;
-  (void)mode;
-  (void)offset;
-  (void)length;
-  (void)fi;
-  XLOGF(INFO, "fallocate ino: {}", ino);
-}
 
 static void nanofs_readdirplus(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, struct fuse_file_info *fi) {
-  (void)req;
-  (void)ino;
-  (void)size;
-  (void)off;
   (void)fi;
-  XLOGF(INFO, "readdirplus ino: {}", ino);
-}
+  XLOGF(DBG, "readdirplus ino: {},size: {}, off: {}", ino, size, off);
 
-// static void nanofs_copy_file_range(fuse_req_t req,
-//                                    fuse_ino_t ino_in,
-//                                    off_t off_in,
-//                                    struct fuse_file_info *fi_in,
-//                                    fuse_ino_t ino_out,
-//                                    off_t off_out,
-//                                    struct fuse_file_info *fi_out,
-//                                    size_t len,
-//                                    int flags) {
-//   (void)req;
-//   (void)ino_in;
-//   (void)off_in;
-//   (void)fi_in;
-//   (void)ino_out;
-//   (void)off_out;
-//   (void)fi_out;
-//   (void)len;
-//   (void)flags;
-//   XLOGF(INFO, "copy_file_range ino_in: {}, ino_out: {}", ino_in, ino_out);
-// }
+  auto dentsRes = fuseClient.metaCli->list(ino);
+  if (dentsRes.hasError()) {
+    handleError(req, dentsRes.error());
+    return;
+  }
+  auto dents = std::move(dentsRes).value();
+  std::vector<meta::InodeId> queryInodes;
+  auto last = off;
+  uint64_t cursize = 0;
+  while ((size_t)last < dents.size()) {
+#define FUSE_NAME_OFFSET_DIRENTPLUS \
+  152  // struct fuse_entry_out entry_out 128 bytes + struct fuse_dirent dirent 24 bytes
+#define FUSE_REC_ALIGN(x) (((x) + sizeof(uint64_t) - 1) & ~(sizeof(uint64_t) - 1))
+#define FUSE_DIRENT_ALIGN(x) FUSE_REC_ALIGN(x)
 
-NANOFS_UNUSED static void nanofs_lseek(fuse_req_t req,
-                                       fuse_ino_t ino,
-                                       off_t off,
-                                       int whence,
-                                       struct fuse_file_info *fi) {
-  (void)req;
-  (void)ino;
-  (void)off;
-  (void)whence;
-  (void)fi;
-  XLOGF(INFO, "lseek ino: {}", ino);
+    auto entsize = FUSE_DIRENT_ALIGN(FUSE_NAME_OFFSET_DIRENTPLUS + dents[last].name.size());
+    if (cursize + entsize < size) {
+      cursize += entsize;
+      last++;
+    } else {
+      break;
+    }
+  }
+  queryInodes.reserve(last - off);
+  for (auto i = off; i < last; i++) {
+    queryInodes.push_back(dents[i].ino);
+  }
+
+  auto attrsRes = fuseClient.metaCli->batchGetAttrs(queryInodes);
+  if (attrsRes.hasError()) {
+    handleError(req, attrsRes.error());
+    return;
+  }
+
+  auto attrs = std::move(attrsRes).value();
+  auto rem = size;
+  auto buf = std::make_unique<char[]>(size);
+  auto p = buf.get();
+
+  for (auto i = off; i < last; i++) {
+    struct fuse_entry_param e{};
+    initEntry(&e);
+    addEntry(meta::Inode{dents[i].type, dents[i].ino, attrs[i - off]}, &e);
+
+    auto entsize = fuse_add_direntry_plus(req, p, rem, dents[i].name.data(), &e, i + 1);
+    if (entsize > rem) {
+      removeEntry(queryInodes[i], 1);
+      break;
+    }
+    p += entsize;
+    rem -= entsize;
+  }
+
+  fuse_reply_buf(req, buf.get(), size - rem);
 }
 
 const fuse_lowlevel_ops nanofs_ops = {
@@ -774,9 +673,9 @@ const fuse_lowlevel_ops nanofs_ops = {
     .release = nanofs_release,
     .fsync = nanofs_fsync,
     .opendir = nanofs_opendir,
-    .readdir = nanofs_readdir,
+    .readdir = nullptr,
     .releasedir = nanofs_releasedir,
-    .fsyncdir = nanofs_fsyncdir,
+    .fsyncdir = nullptr,
     .statfs = nanofs_statfs,
     .setxattr = nullptr,
     .getxattr = nullptr,
@@ -784,16 +683,16 @@ const fuse_lowlevel_ops nanofs_ops = {
     .removexattr = nullptr,
     .access = nanofs_access,
     .create = nanofs_create,
-    .getlk = nanofs_getlk,
-    .setlk = nanofs_setlk,
-    .bmap = nanofs_bmap,
+    .getlk = nullptr,
+    .setlk = nullptr,
+    .bmap = nullptr,
     .ioctl = nanofs_ioctl,
     .poll = nullptr,
-    .write_buf = nanofs_write_buf,
-    .retrieve_reply = nanofs_retrieve_reply,
-    .forget_multi = nanofs_forget_multi,
-    .flock = nanofs_flock,
-    .fallocate = nanofs_fallocate,
+    .write_buf = nullptr,
+    .retrieve_reply = nullptr,
+    .forget_multi = nullptr,
+    .flock = nullptr,
+    .fallocate = nullptr,
     .readdirplus = nanofs_readdirplus,
     .copy_file_range = nullptr,
     .lseek = nullptr,
