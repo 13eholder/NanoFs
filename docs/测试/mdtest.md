@@ -92,7 +92,7 @@ SUMMARY rate: (of 3 iterations)
    Tree removal              :       2126.950       1956.225       2028.148         72.243
 ```
 
-## NanoFS-TableFSImpl
+## NanoFS-KVPassThrough
 
 mdtest '-n' '1' '-d' '/home/zmy/fuse-test/mp'
 SUMMARY rate: (of 1 iterations)
@@ -108,3 +108,30 @@ SUMMARY rate: (of 1 iterations)
    Tree creation             :       7362.740       7362.740       7362.740          0.000
    Tree removal              :      19659.884      19659.884      19659.884          0.000
 -- finished at 09/23/2025 18:41:41 --
+
+## juicefs badger
+    慢到发瘟
+mdtest -z 10 -b 2 -I 100 -i 3                                                                                                                        ─╯
+-- started at 11/05/2025 20:36:26 --
+
+mdtest-3.3.1+dev was launched with 1 total task(s) on 1 node(s)
+Command line used: mdtest '-z' '10' '-b' '2' '-I' '100' '-i' '3'
+Path: /home/zmy/juice/jfs
+FS: 1024.0 TiB   Used FS: 0.0%   Inodes: 10.0 Mi   Used Inodes: 0.0%
+
+Nodemap: 1
+1 tasks, 204700 files/directories
+
+SUMMARY rate: (of 3 iterations)
+   Operation                      Max            Min           Mean        Std Dev
+   ---------                      ---            ---           ----        -------
+   Directory creation        :       3058.701       2915.677       2965.310         66.081
+   Directory stat            :       7959.216       7137.406       7542.787        335.593
+   Directory removal         :       2574.667       2443.097       2492.317         58.600
+   File creation             :       2474.023       2447.940       2459.360         10.893
+   File stat                 :       8795.493       7661.626       8312.813        477.989
+   File read                 :       4369.929       4092.433       4272.386        127.396
+   File removal              :       2545.354       2244.927       2404.874        123.419
+   Tree creation             :       2761.550       2311.635       2565.339        188.123
+   Tree removal              :       1047.046        664.889        804.084        172.407
+-- finished at 11/05/2025 20:57:36 --

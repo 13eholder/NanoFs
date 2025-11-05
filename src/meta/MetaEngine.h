@@ -36,6 +36,7 @@ class MetaEngine : folly::NonCopyableNonMovable {
                             std::optional<uint64_t> size) = 0;
 
   virtual Result<Void> unlink(InodeId parent, std::string_view name) = 0;
+  virtual Result<Void> rmdir(InodeId parent, std::string_view name) = 0;
 };
 
 }  // namespace nanofs::meta

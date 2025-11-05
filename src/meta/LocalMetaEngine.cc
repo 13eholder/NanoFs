@@ -188,4 +188,9 @@ Result<std::vector<DirEntry>> LocalMetaEngine::list(InodeId dirIno) {
   return dirEntries;
 }
 
+Result<Void> LocalMetaEngine::rmdir(InodeId parent, std::string_view name) {
+  auto dKey = makeDirEntryKey(parent, name);
+  return db_->remove(dKey);
+}
+
 }  // namespace nanofs::meta

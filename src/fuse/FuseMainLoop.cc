@@ -20,7 +20,7 @@
 namespace nanofs::fuse {
 
 int FuseMainLoop(int argc, char *argv[], const std::string &mountPoint) {
-  folly::initLogging(config::fuse::kLoggingLevel);
+  folly::initLogging("INFO");
   if (auto &&result = InitFs(); result.hasError()) {
     XLOGF(ERR, "InitFs error: {}", result.error());
     return 1;

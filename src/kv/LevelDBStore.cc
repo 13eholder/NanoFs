@@ -98,6 +98,8 @@ Result<Void> LevelDBStore::init() {
 
   leveldb::Options options;
   options.create_if_missing = true;
+  options.write_buffer_size = 16 * 1024 * 1024;
+  options.max_file_size = 16 * 1024 * 1024;
 
   leveldb::DB *db = nullptr;
   leveldb::Status s = leveldb::DB::Open(options, dbPath.string(), &db);

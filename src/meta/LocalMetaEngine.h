@@ -30,6 +30,7 @@ class LocalMetaEngine : public MetaEngine {
   Result<Inode> mkdir(InodeId parent, std::string_view name, uint16_t mode) override;
 
   Result<Void> unlink(InodeId parent, std::string_view name) override;
+  Result<Void> rmdir(InodeId parent, std::string_view name) override;
 
   Result<Attr> getAttr(InodeId ino) override;
   Result<std::vector<Attr>> batchGetAttrs(const std::vector<InodeId> &inos) override;

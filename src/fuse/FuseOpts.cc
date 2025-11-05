@@ -11,11 +11,13 @@
 #include <fuse/FuseOps.h>
 #include <fuse3/fuse.h>
 #include <fuse3/fuse_lowlevel.h>
+#include <linux/limits.h>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <string_view>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <utility>
 #include <vector>
@@ -216,7 +218,7 @@ static void nanofs_destroy(void *userdata) {
 
 // 根据parent ino 和 file name 返回 stat
 static void nanofs_lookup(fuse_req_t req, fuse_ino_t parent, const char *name) {
-  XLOGF(DBG, "nanofs_lookup parent: {}, name: {}", parent, name);
+  XLOGF(DBG, "nanofs_lookup parent: {}, name: {}, tid: {}", parent, name, fuse_req_ctx(req)->pid);
 
   auto res = fuseClient.metaCli->lookUp(parent, name);
 
@@ -232,14 +234,14 @@ static void nanofs_lookup(fuse_req_t req, fuse_ino_t parent, const char *name) {
 }
 
 static void nanofs_forget(fuse_req_t req, fuse_ino_t ino, uint64_t nlookup) {
-  XLOGF(DBG, "nanofs_forget ino: {}, nlookup: {}", ino, nlookup);
+  XLOGF(DBG, "nanofs_forget ino: {}, nlookup: {}, tid: {}", ino, nlookup, fuse_req_ctx(req)->pid);
   if (removeEntry(ino, nlookup)) {
   }
   fuse_reply_none(req);
 }
 
 static void nanofs_getattr(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi) {
-  XLOGF(DBG, "getattr ino: {}, fi: {}, fh: {}", ino, (uintptr_t)fi, fi ? fi->fh : -1);
+  XLOGF(DBG, "getattr ino: {}, tid: {}", ino, fuse_req_ctx(req)->pid);
 
   auto res = fuseClient.metaCli->getAttr(ino);
   if (res.hasError()) {
@@ -250,7 +252,7 @@ static void nanofs_getattr(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info
   inode.ino = ino;
   inode.attr = std::move(res).value();
 
-  if (auto inodeCached = inodeOf(ino); inodeCached) {
+  if (auto inodeCached = inodeOf(ino, fi); inodeCached) {
     auto guard = inodeCached->dynAttr.rlock();
     if (guard->mtime) {
       inode.attr.mtime = *guard->mtime;
@@ -287,7 +289,7 @@ static void nanofs_mknod(fuse_req_t req, fuse_ino_t parent, const char *name, mo
 }
 
 static void nanofs_mkdir(fuse_req_t req, fuse_ino_t parent, const char *name, mode_t mode) {
-  XLOGF(DBG, "mkdir parent: {}, name: {}, mode: {}", parent, name, mode);
+  XLOGF(DBG, "mkdir parent: {}, name: {}, mode: {},tid: {}", parent, name, mode, fuse_req_ctx(req)->pid);
 
   auto res = fuseClient.metaCli->mkdir(parent, name, mode);
   if (res.hasError()) {
@@ -302,10 +304,8 @@ static void nanofs_mkdir(fuse_req_t req, fuse_ino_t parent, const char *name, mo
 }
 
 static void nanofs_rmdir(fuse_req_t req, fuse_ino_t parent, const char *name) {
-  (void)req;
-  (void)parent;
-  (void)name;
-  XLOGF(INFO, "rmdir parent: {}, name: {}", parent, name);
+  XLOGF(DBG, "rmdir parent: {}, name: {}, tid: {}", parent, name, fuse_req_ctx(req)->pid);
+  fuseClient.metaCli->rmdir(parent, name);
   fuse_reply_err(req, 0);
 }
 
@@ -369,12 +369,6 @@ static void nanofs_write(fuse_req_t req,
                          size_t size,
                          off_t offset,
                          struct fuse_file_info *fi) {
-  (void)req;
-  (void)ino;
-  (void)buf;
-  (void)size;
-  (void)offset;
-  (void)fi;
   XLOGF(DBG, "write ino: {}, size: {}, offset: {}", ino, size, offset);
 
   uint64_t index = offset / storage::kBlockSize;
@@ -492,9 +486,13 @@ static void nanofs_releasedir(fuse_req_t req, fuse_ino_t ino, struct fuse_file_i
 }
 
 static void nanofs_statfs(fuse_req_t req, fuse_ino_t ino) {
-  (void)req;
-  (void)ino;
-  XLOGF(INFO, "statfs ino: {}", ino);
+  XLOGF(DBG, "statfs ino: {}", ino);
+
+  struct ::statvfs buf{};
+  buf.f_namemax = NAME_MAX;
+  buf.f_bsize = buf.f_frsize = 4 << 10;
+  buf.f_blocks = buf.f_bfree = buf.f_bavail = 1 << 20;
+  fuse_reply_statfs(req, &buf);
 }
 
 static void nanofs_access(fuse_req_t req, fuse_ino_t ino, int mask) {
