@@ -7,8 +7,7 @@
 #include <vector>
 
 #include "common/utils/Result.h"
-#include "meta/Layout.h"
-#include "storage/StorageEngine.h"
+#include "rpc/Layout.h"
 
 namespace nanofs::meta {
 
@@ -17,7 +16,7 @@ class MetaEngine : folly::NonCopyableNonMovable {
   MetaEngine() = default;
   virtual ~MetaEngine() = default;
 
-  static std::shared_ptr<MetaEngine> createMetaEngine(std::shared_ptr<storage::StorageEngine> storage);
+  static std::shared_ptr<MetaEngine> createMetaEngine();
 
   virtual Result<Void> init() = 0;
 

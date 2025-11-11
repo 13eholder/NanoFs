@@ -13,7 +13,6 @@
 #include "common/utils/Path.h"
 #include "common/utils/Result.h"
 #include "common/utils/StatusCode.h"
-#include "meta/Layout.h"
 #include "storage/StorageEngine.h"
 namespace nanofs::storage {
 

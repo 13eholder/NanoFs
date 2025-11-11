@@ -111,7 +111,7 @@ struct ChunkId {
   bool operator==(const ChunkId &rhs) const { return inodeId == rhs.inodeId && chunkId == rhs.chunkId; }
 };
 
-}  // namespace nanofs::meta
+}  // namespace nanofs::rpc
 
 namespace std {
 template <>

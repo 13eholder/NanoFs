@@ -1,1 +1,1 @@
-target_add_lib(storage meta)
+target_add_lib(storage common rpc)

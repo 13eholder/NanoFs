@@ -27,7 +27,6 @@
 #include "common/utils/Result.h"
 #include "common/utils/Status.h"
 #include "common/utils/StatusCode.h"
-#include "meta/Layout.h"
 #include "meta/MetaEngine.h"
 #include "storage/FileEngine.h"
 #include "storage/StorageEngine.h"
@@ -69,7 +68,7 @@ struct FuseClient {
 
   Result<Void> init() {
     storageCli = storage::StorageEngine::createStorageEngine();
-    metaCli = meta::MetaEngine::createMetaEngine(storageCli);
+    metaCli = meta::MetaEngine::createMetaEngine();
 
     RETURN_ON_ERROR(metaCli->init());
     RETURN_ON_ERROR(storageCli->init());

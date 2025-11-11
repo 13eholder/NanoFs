@@ -8,7 +8,7 @@
 #include <unistd.h>
 
 #include "common/utils/Result.h"
-#include "meta/Layout.h"
+#include "rpc/Layout.h"
 
 namespace nanofs::storage {
 

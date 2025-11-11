@@ -7,15 +7,13 @@
 #include "common/utils/Path.h"
 #include "common/utils/Result.h"
 #include "kv/KVStore.h"
-#include "meta/Layout.h"
 #include "meta/MetaEngine.h"
 
 namespace nanofs::meta {
 
 class LocalMetaEngine : public MetaEngine {
  public:
-  LocalMetaEngine(std::shared_ptr<storage::StorageEngine> storage)
-      : storage_(std::move(storage)) {
+  LocalMetaEngine() {
     if (!std::filesystem::exists(nanofs::config::kv::kKvPath)) {
       std::filesystem::create_directory(nanofs::config::kv::kKvPath);
     }
@@ -46,7 +44,6 @@ class LocalMetaEngine : public MetaEngine {
   const Path kStorePath{config::fuse::kFuseStorePath};
   std::unique_ptr<kv::KVStore> db_;
   std::atomic<InodeId> nextIno_{2};
-  std::shared_ptr<storage::StorageEngine> storage_;
 };
 
 }  // namespace nanofs::meta

@@ -13,7 +13,6 @@
 #include "common/utils/Config.h"
 #include "common/utils/Result.h"
 #include "common/utils/StatusCode.h"
-#include "meta/Layout.h"
 
 namespace nanofs::meta {
 

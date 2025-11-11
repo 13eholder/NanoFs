@@ -1,6 +1,7 @@
 add_subdirectory(bin)
 add_subdirectory(common)
 add_subdirectory(kv)
-add_subdirectory(fuse)
+add_subdirectory(rpc)
 add_subdirectory(meta)
 add_subdirectory(storage)
+add_subdirectory(fuse)

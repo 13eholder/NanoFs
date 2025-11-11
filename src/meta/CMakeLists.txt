@@ -1,1 +1,1 @@
-target_add_lib(meta common kv storage)
+target_add_lib(meta common kv)
