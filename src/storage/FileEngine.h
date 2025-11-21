@@ -34,7 +34,7 @@ class Bitmap {
   void deallocate(uint64_t index) { bitmap &= ~(1 << index); }
 };
 
-class Allocator {
+class SimpleAllocator {
  public:
   void open(const Path &path) {
     uint32_t flags = O_RDWR;
@@ -79,7 +79,7 @@ class FileEngine : public StorageEngine {
 
  private:
   const Path kStorePath{config::fuse::kFuseStorePath};
-  Allocator allocator_;
+  SimpleAllocator allocator_;
   std::unordered_set<meta::ChunkId> chunkMeta_;
 };
 

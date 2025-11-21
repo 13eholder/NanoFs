@@ -3,7 +3,6 @@
 #include <folly/Expected.h>
 #include <folly/logging/xlog.h>
 
-#include "common/utils/Define.h"
 #include "common/utils/Status.h"
 
 #define RETURN_ERROR(result) return nanofs::makeError(std::move(result.error()))
@@ -40,7 +39,7 @@ using Result = folly::Expected<T, Status>;
 using Void = folly::Unit;
 
 template <typename... Args>
-NANOFS_NODISCARD inline folly::Unexpected<Status> makeError(Args &&...args) {
+inline folly::Unexpected<Status> makeError(Args &&...args) {
   return folly::makeUnexpected(Status(std::forward<Args>(args)...));
 }
 
