@@ -1,1 +1,1 @@
-target_add_lib(kv common leveldb)
+target_add_lib(kv common leveldb rocksdb)

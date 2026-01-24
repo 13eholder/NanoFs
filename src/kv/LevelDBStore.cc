@@ -5,8 +5,9 @@
 #include <string_view>
 #include <utility>
 
-#include "common/utils/Config.h"
+#include "common/utils/Define.h"
 #include "common/utils/Path.h"
+#include "kv/KVStore.h"
 #include "leveldb/options.h"
 #include "leveldb/slice.h"
 #include "leveldb/status.h"
@@ -56,6 +57,9 @@ void LevelDBStore::LevelDBBatchOperations::put(std::string_view key, std::string
   batch_.Put(slice(key), slice(value));
 }
 void LevelDBStore::LevelDBBatchOperations::remove(std::string_view key) { batch_.Delete(slice(key)); }
+void LevelDBStore::LevelDBBatchOperations::merge(NANOFS_UNUSED std::string_view key,
+                                                 NANOFS_UNUSED std::string_view value) {}
+
 void LevelDBStore::LevelDBBatchOperations::clear() { batch_.Clear(); }
 Result<Void> LevelDBStore::LevelDBBatchOperations::commit() {
   if (batch_.ApproximateSize() == 0) {
@@ -93,16 +97,14 @@ KVStore::IteratorPtr LevelDBStore::createIterator() {
   return IteratorPtr{new LevelDBIterator(std::unique_ptr<leveldb::Iterator>(db_->NewIterator(leveldb::ReadOptions())))};
 }
 
-Result<Void> LevelDBStore::init() {
-  Path dbPath = config::kv::kKvPath;
-
+Result<Void> LevelDBStore::init(KVStoreOptions &kvOptions) {
   leveldb::Options options;
-  options.create_if_missing = true;
-  options.write_buffer_size = 16 * 1024 * 1024;
-  options.max_file_size = 16 * 1024 * 1024;
+  options.create_if_missing = kvOptions.leveldb_create_if_missing;
+  options.write_buffer_size = kvOptions.leveldb_write_buffer_size;
+  options.max_file_size = kvOptions.leveldb_max_file_size;
 
   leveldb::DB *db = nullptr;
-  leveldb::Status s = leveldb::DB::Open(options, dbPath.string(), &db);
+  leveldb::Status s = leveldb::DB::Open(options, kvOptions.path.string(), &db);
   if (UNLIKELY(!s.ok())) {
     auto msg = fmt::format("LevelDB open error: {}", s.ToString());
     XLOG(ERR, msg);
@@ -113,9 +115,9 @@ Result<Void> LevelDBStore::init() {
   return Void{};
 }
 
-std::unique_ptr<LevelDBStore> LevelDBStore::create() {
+std::unique_ptr<KVStore> LevelDBStore::create(KVStoreOptions &options) {
   auto store = std::make_unique<LevelDBStore>();
-  auto result = store->init();
+  auto result = store->init(options);
   if (UNLIKELY(!result)) {
     XLOGF(ERR, "LevelDB create error: {}", result.error());
     return nullptr;

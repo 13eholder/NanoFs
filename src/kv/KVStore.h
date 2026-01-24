@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common/utils/Result.h"
+#include "kv/KVOptions.h"
 
 namespace nanofs::kv {
 
@@ -17,6 +18,7 @@ class KVStore {
     virtual ~BatchOperations() = default;
     virtual void put(std::string_view key, std::string_view value) = 0;
     virtual void remove(std::string_view key) = 0;
+    virtual void merge(std::string_view key, std::string_view value) = 0;
     virtual void clear() = 0;
     virtual Result<Void> commit() = 0;
     virtual void destroy() = 0;
@@ -48,7 +50,7 @@ class KVStore {
   virtual IteratorPtr createIterator() = 0;
 
   // create a KVStore instance.
-  static std::unique_ptr<KVStore> create();
+  static std::unique_ptr<KVStore> create(KVStoreOptions &options);
 };
 
 }  // namespace nanofs::kv

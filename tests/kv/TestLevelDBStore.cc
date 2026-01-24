@@ -2,12 +2,18 @@
 #include <gtest/gtest.h>
 
 #include "common/utils/Config.h"
+#include "kv/KVOptions.h"
 #include "kv/KVStore.h"
 
 class LevelDBTestFixture : public ::testing::Test {
  protected:
-  void SetUp() override { kv = nanofs::kv::KVStore::create(); }
+  void SetUp() override {
+    options.type = nanofs::kv::KVStoreOptions::kLevelDB;
+    options.path = nanofs::config::kv::kKvPath;
+    kv = nanofs::kv::KVStore::create(options);
+  }
   void TearDown() override { std::filesystem::remove_all(nanofs::config::kv::kKvPath); }
+  nanofs::kv::KVStoreOptions options;
   std::unique_ptr<nanofs::kv::KVStore> kv;
 };
 

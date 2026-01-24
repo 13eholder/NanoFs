@@ -13,11 +13,15 @@
 #include "common/utils/Config.h"
 #include "common/utils/Result.h"
 #include "common/utils/StatusCode.h"
+#include "kv/KVOptions.h"
 
 namespace nanofs::meta {
 
 Result<Void> LocalMetaEngine::init() {
-  if (db_ = kv::KVStore::create(); !db_) {
+  kv::KVStoreOptions options;
+  options.type = kv::KVStoreOptions::kLevelDB;
+  options.path = config::kv::kKvPath;
+  if (db_ = kv::KVStore::create(options); !db_) {
     return makeError(StatusCode::kKVStoreOpenFailed, "KVStore open failed");
   }
   struct stat st;

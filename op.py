@@ -177,7 +177,7 @@ def demonstrate_fs_operations():
     print("\n=== 演示结束 ===")
 
 
-def main():
+def test_basic_file():
     mp: str = "/home/zmy/fuse-test/mp"
     hello: str = f"{mp}/hello.txt"
 
@@ -191,6 +191,23 @@ def main():
     print("=== 演示结束 ===")
 
 
+def test_basic_dir():
+    pass
+    mp: str = "/home/zmy/fuse-test/mp"
+    print(os.listdir(mp))
+    # basic: str = f"{mp}/basic"
+    # filenames: list[str] = [f"{basic}/{i}" for i in range(10)]
+    # os.makedirs(basic)
+    # for filename in filenames:
+    #     print(filename)
+    #     fd: int = os.open(filename, os.O_CREAT | os.O_RDWR)
+    #     os.close(fd)
+    # os.listdir(basic)
+    # os.rmdir(basic)
+    # print("=== 演示结束 ===")
+
+
 if __name__ == "__main__":
     # demonstrate_fs_operations()
-    main()
+    test_basic_file()
+    test_basic_dir()

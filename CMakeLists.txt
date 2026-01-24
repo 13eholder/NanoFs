@@ -28,6 +28,7 @@ if(CMAKE_BUILD_TYPE STREQUAL "debug")
 endif()
 
 include(cmake/Sanitizers.cmake)
+include(cmake/CompileFlags.cmake)
 
 if((NOT DEFINED NANOFS_SANITIZER) AND (CMAKE_BUILD_TYPE STREQUAL "debug"))
     message(STATUS "Build with Address Sanitizer.")
@@ -39,16 +40,23 @@ else()
     message(STATUS "Build with no Sanitizer.")
 endif()
 
+store_compile_flags()
 add_subdirectory("third_party/fmt" EXCLUDE_FROM_ALL)
+restore_compile_flags()
 add_subdirectory("third_party/googletest" EXCLUDE_FROM_ALL)
+restore_compile_flags()
 
 set(FOLLY_NO_EXCEPTION_TRACER ON)
 add_subdirectory("third_party/folly" EXCLUDE_FROM_ALL)
+restore_compile_flags()
+
 # 禁用LevelDB测试,不然无法生成googletest目标
 set(LEVELDB_BUILD_TESTS OFF CACHE BOOL "Disable LevelDB tests")
 set(LEVELDB_BUILD_BENCHMARKS OFF CACHE BOOL "Disable LevelDB benchmarks")
 set(LEVELDB_INSTALL OFF CACHE BOOL "Disable LevelDB install")
 add_subdirectory("third_party/leveldb" EXCLUDE_FROM_ALL)
+restore_compile_flags()
+
 # 禁用rocksdb测试
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
 set(USE_RTTI ON)
@@ -57,6 +65,8 @@ set(WITH_BENCHMARK_TOOLS OFF)
 set(WITH_TOOLS OFF)
 set(WITH_ALL_TESTS OFF)
 add_subdirectory("third_party/rocksdb" EXCLUDE_FROM_ALL)
+target_compile_options(rocksdb PRIVATE -Wno-unused-but-set-variable)
+restore_compile_flags()
 
 set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wextra -Werror -Wpedantic")
 

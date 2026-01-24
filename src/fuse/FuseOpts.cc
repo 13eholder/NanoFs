@@ -28,8 +28,8 @@
 #include "common/utils/Status.h"
 #include "common/utils/StatusCode.h"
 #include "meta/MetaEngine.h"
-#include "storage/FileEngine.h"
-#include "storage/StorageEngine.h"
+#include "rpc/Request.h"
+#include "storage/StorageTarget.h"
 
 namespace nanofs {
 namespace {
@@ -67,11 +67,11 @@ struct FuseClient {
   ~FuseClient() = default;
 
   Result<Void> init() {
-    storageCli = storage::StorageEngine::createStorageEngine();
+    storageCli = storage::StorageTarget::create();
     metaCli = meta::MetaEngine::createMetaEngine();
 
     RETURN_ON_ERROR(metaCli->init());
-    RETURN_ON_ERROR(storageCli->init());
+    RETURN_ON_ERROR(storageCli->init(config::fuse::kFuseStorePath));
 
     inodes.lock()->emplace(meta::kRootIno, std::make_shared<RcInode>(meta::Inode{}, 2));
     return Void{};
@@ -80,7 +80,7 @@ struct FuseClient {
   // posix semantic -> kv semantic
   std::shared_ptr<meta::MetaEngine> metaCli;
 
-  std::shared_ptr<storage::StorageEngine> storageCli;
+  std::shared_ptr<storage::StorageTarget> storageCli;
 
   // a file may be opened by mutiple clients, create fh when open, destroy fh when release
   // do not using map to track
@@ -352,7 +352,7 @@ static void nanofs_read(fuse_req_t req, fuse_ino_t ino, size_t size, off_t offse
   offset %= storage::kBlockSize;
   meta::ChunkId chunk{ino, index};
 
-  auto res = fuseClient.storageCli->read(chunk, offset, {buf, size});
+  auto res = fuseClient.storageCli->readChunk(chunk, offset, {buf, size});
 
   if (res.hasError()) {
     handleError(req, res.error());
@@ -372,9 +372,14 @@ static void nanofs_write(fuse_req_t req,
 
   uint64_t index = offset / storage::kBlockSize;
   offset %= storage::kBlockSize;
-  meta::ChunkId chunk{ino, index};
 
-  auto res = fuseClient.storageCli->write(chunk, offset, {buf, size});
+  meta::UpdateReq updateReq;
+  updateReq.chunkId.inodeId = ino;
+  updateReq.chunkId.chunkId = index;
+  updateReq.offset = offset;
+  updateReq.buf = {buf, size};
+
+  auto res = fuseClient.storageCli->updateChunk(updateReq);
 
   if (res.hasError()) {
     handleError(req, res.error());

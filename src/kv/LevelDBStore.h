@@ -3,6 +3,7 @@
 #include <memory>
 
 #include "common/utils/Result.h"
+#include "kv/KVOptions.h"
 #include "kv/KVStore.h"
 #include "leveldb/db.h"
 #include "leveldb/write_batch.h"
@@ -25,6 +26,7 @@ class LevelDBStore : public KVStore {
     ~LevelDBBatchOperations() override = default;
     void put(std::string_view key, std::string_view value) override;
     void remove(std::string_view key) override;
+    void merge(std::string_view key, std::string_view value) override;
     void clear() override;
     Result<Void> commit() override;
     void destroy() override;
@@ -57,11 +59,11 @@ class LevelDBStore : public KVStore {
 
   IteratorPtr createIterator() override;
 
-  static std::unique_ptr<LevelDBStore> create();
+  static std::unique_ptr<KVStore> create(KVStoreOptions &options);
 
  protected:
   // 将变量创建和构造分离开
-  Result<Void> init();
+  Result<Void> init(KVStoreOptions &kvOptions);
 
  private:
   std::unique_ptr<leveldb::DB> db_;

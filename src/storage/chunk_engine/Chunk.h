@@ -42,9 +42,10 @@ class Chunk {
 
   inline static uint32_t kAlignSize = config::storage::kAlignSize;
 
+  Result<Void> pread(uint32_t offset, std::span<char> buf);
+
  private:
   Result<Void> pwrite(uint32_t offset, std::span<const char> buf);
-  Result<Void> pread(uint32_t offset, std::span<char> buf);
 
   inline static thread_local char buffer[1 * 1024 * 1024]{};
   inline static constexpr char zero[1 * 1024 * 1024]{};
